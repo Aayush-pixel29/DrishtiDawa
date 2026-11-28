@@ -1,4 +1,4 @@
-export type SupportedLanguage = 'en-IN' | 'mr-IN' | 'hi-IN';
+export type SupportedLanguage = 'en-IN' | 'hi-IN' | 'mr-IN';
 
 export interface VoiceRecognitionEventPayload {
   transcript: string;
@@ -9,6 +9,11 @@ export interface VoiceRecognitionEventPayload {
 
 type VoiceCallback = (payload: VoiceRecognitionEventPayload) => void;
 type StatusCallback = (state: 'IDLE' | 'LISTENING' | 'SPEAKING', note?: string) => void;
+
+const IS_IOS =
+  typeof navigator !== 'undefined' &&
+  (/iPad|iPhone|iPod/.test(navigator.userAgent) ||
+    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1));
 
 export class VoiceEngine {
   private recognition: any = null;
@@ -21,12 +26,12 @@ export class VoiceEngine {
   private onStatusCallback: StatusCallback | null = null;
   private isSupported = false;
 
-  // Silence-Window Utterance Accumulator (prevents cutting off slow/elderly speech & phone/email)
+  // Snappy Silence-Window Utterance Accumulator (tuned for iOS Safari & Chrome)
   private committedBuffer = '';
   private interimBuffer = '';
   private lastConfidence = 0.91;
   private silenceTimer: ReturnType<typeof setTimeout> | null = null;
-  private patienceMs = 2400;
+  private patienceMs = IS_IOS ? 1300 : 1500;
 
   constructor() {
     if (typeof window !== 'undefined') {
@@ -76,24 +81,26 @@ export class VoiceEngine {
   }
 
   public setPatienceMs(ms: number) {
-    this.patienceMs = Math.max(1200, Math.min(5000, ms));
+    this.patienceMs = IS_IOS
+      ? Math.max(1000, Math.min(2000, ms))
+      : Math.max(1100, Math.min(2500, ms));
   }
 
   private initRecognition(SpeechRecognitionCtor: any) {
     this.recognition = new SpeechRecognitionCtor();
-    this.recognition.continuous = true;
+    // iOS Safari works much more reliably with continuous = false + gentle auto-restart
+    this.recognition.continuous = !IS_IOS;
     this.recognition.interimResults = true;
     this.recognition.lang = this.language;
 
     this.recognition.onstart = () => {
       this.isListening = true;
       if (!this.isSpeaking) {
-        this.onStatusCallback?.('LISTENING', 'Listening patiently… take your time');
+        this.onStatusCallback?.('LISTENING', 'Listening live… speak naturally');
       }
     };
 
     this.recognition.onresult = (event: any) => {
-      // Ignore acoustic echo while AI is speaking
       if (this.isSpeaking) return;
 
       let newInterim = '';
@@ -119,7 +126,6 @@ export class VoiceEngine {
       const liveCombined = `${this.committedBuffer} ${this.interimBuffer}`.replace(/\s+/g, ' ').trim();
 
       if (liveCombined) {
-        // Emit live interim text to screen immediately, but wait for silence window before committing
         this.onResultCallback?.({
           transcript: liveCombined,
           confidence: Number(Math.min(0.99, Math.max(0.5, this.lastConfidence)).toFixed(2)),
@@ -137,24 +143,30 @@ export class VoiceEngine {
         this.isListening = false;
         this.onStatusCallback?.(
           'IDLE',
-          'Microphone blocked — allow mic permission in browser address bar'
+          'Mic blocked — allow microphone or tap Type below'
         );
       }
     };
 
     this.recognition.onend = () => {
       this.isListening = false;
-      // Preserve committedBuffer across Chrome's automatic restarts!
+      // On iOS Safari, flush any accumulated utterance cleanly when mic ends naturally
+      if (IS_IOS && (this.committedBuffer || this.interimBuffer) && !this.isSpeaking) {
+        this.flushNow();
+        return;
+      }
+
       if (this.shouldKeepListening && !this.isSpeaking) {
         setTimeout(() => {
           if (this.shouldKeepListening && !this.isSpeaking && !this.isListening) {
             try {
+              this.recognition.lang = this.language;
               this.recognition.start();
             } catch {
               // Ignore rapid restart race
             }
           }
-        }, 200);
+        }, 220);
       } else if (!this.isSpeaking) {
         this.onStatusCallback?.('IDLE');
       }
@@ -166,6 +178,10 @@ export class VoiceEngine {
     if (this.recognition) {
       this.recognition.lang = lang;
     }
+  }
+
+  public getLanguage(): SupportedLanguage {
+    return this.language;
   }
 
   public isWebSpeechSupported(): boolean {
@@ -182,7 +198,7 @@ export class VoiceEngine {
 
   public startListening() {
     if (!this.recognition) {
-      this.onStatusCallback?.('IDLE', 'Browser speech recognition unavailable');
+      this.onStatusCallback?.('IDLE', 'Browser mic unavailable — use Type mode');
       return;
     }
     this.shouldKeepListening = true;
@@ -224,28 +240,32 @@ export class VoiceEngine {
         const osc = ctx.createOscillator();
         const gain = ctx.createGain();
         osc.type = urgent ? 'sawtooth' : 'sine';
-        osc.frequency.setValueAtTime(freq, ctx.currentTime + idx * 0.2);
+        osc.frequency.setValueAtTime(freq, ctx.currentTime + idx * 0.18);
 
-        gain.gain.setValueAtTime(0.001, ctx.currentTime + idx * 0.2);
-        gain.gain.exponentialRampToValueAtTime(0.32, ctx.currentTime + idx * 0.2 + 0.04);
-        gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + idx * 0.2 + 0.18);
+        gain.gain.setValueAtTime(0.001, ctx.currentTime + idx * 0.18);
+        gain.gain.exponentialRampToValueAtTime(0.32, ctx.currentTime + idx * 0.18 + 0.04);
+        gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + idx * 0.18 + 0.16);
 
         osc.connect(gain);
         gain.connect(ctx.destination);
-        osc.start(ctx.currentTime + idx * 0.2);
-        osc.stop(ctx.currentTime + idx * 0.2 + 0.2);
+        osc.start(ctx.currentTime + idx * 0.18);
+        osc.stop(ctx.currentTime + idx * 0.18 + 0.18);
       });
     } catch {
       // Ignore if AudioContext blocked
     }
   }
 
+  /**
+   * Speaks aloud in the active language (hi-IN / mr-IN / en-IN) and automatically re-opens mic after.
+   */
   public speakAndListen(
     text: string,
     langOverride?: SupportedLanguage,
     keepListeningAfter = true
   ): Promise<void> {
     this.lastSpokenText = text;
+    if (langOverride) this.language = langOverride;
     this.resetBuffers();
 
     return new Promise((resolve) => {
@@ -263,34 +283,47 @@ export class VoiceEngine {
           // Ignore
         }
       }
-      this.onStatusCallback?.('SPEAKING', 'DrishtiDawa is speaking…');
+      this.onStatusCallback?.('SPEAKING', 'DrishtiDawa speaking…');
+
+      let resolved = false;
+      const finish = () => {
+        if (resolved) return;
+        resolved = true;
+        this.isSpeaking = false;
+        if (keepListeningAfter) {
+          this.shouldKeepListening = true;
+          this.startListening();
+        } else {
+          this.onStatusCallback?.('IDLE');
+        }
+        resolve();
+      };
 
       try {
         window.speechSynthesis.cancel();
         const utterance = new SpeechSynthesisUtterance(text);
-        utterance.lang = langOverride || this.language;
-        utterance.rate = 0.91;
+        utterance.lang = this.language;
+        utterance.rate = 0.94;
         utterance.pitch = 1.0;
         utterance.volume = 1.0;
 
-        const finish = () => {
-          this.isSpeaking = false;
-          if (keepListeningAfter) {
-            this.shouldKeepListening = true;
-            this.startListening();
-          } else {
-            this.onStatusCallback?.('IDLE');
-          }
-          resolve();
-        };
+        // Pick best matching native voice (Hindi / Marathi / Indian English) if available
+        const voices = window.speechSynthesis.getVoices?.() || [];
+        const targetPrefix = this.language.toLowerCase();
+        const bestVoice =
+          voices.find((v) => v.lang.toLowerCase() === targetPrefix) ||
+          voices.find((v) => v.lang.toLowerCase().startsWith(targetPrefix.split('-')[0]));
+        if (bestVoice) utterance.voice = bestVoice;
 
         utterance.onend = finish;
         utterance.onerror = finish;
         window.speechSynthesis.speak(utterance);
+
+        // Safety fallback timeout in case iOS Safari drops onend event
+        const fallbackMs = Math.max(3500, Math.min(14000, text.length * 85));
+        setTimeout(finish, fallbackMs);
       } catch {
-        this.isSpeaking = false;
-        if (keepListeningAfter) this.startListening();
-        resolve();
+        finish();
       }
     });
   }

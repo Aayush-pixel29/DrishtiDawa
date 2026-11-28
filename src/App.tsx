@@ -14,9 +14,15 @@ import {
   HeartPulse,
   UserCheck,
   Sparkles,
+  Keyboard,
+  Send,
 } from 'lucide-react';
 import { INITIAL_PRESCRIPTIONS, PrescriptionItem } from './data/prescriptions';
-import { voiceEngine, VoiceRecognitionEventPayload } from './engines/voiceEngine';
+import {
+  voiceEngine,
+  SupportedLanguage,
+  VoiceRecognitionEventPayload,
+} from './engines/voiceEngine';
 import { parsePatientUtterance } from './engines/phoneticMatcher';
 import {
   runFastOcrOnCanvas,
@@ -31,12 +37,15 @@ import {
 } from './engines/caregiverTeachEngine';
 import {
   CaregiverProfile,
-  detectSpokenLanguage,
   parseCaregiverIdentitySpeech,
   parsePatientConditionSpeech,
   parseContactSpeech,
   parseMedicineScheduleSpeech,
 } from './engines/voiceSetupParser';
+import {
+  detectActiveNurseLanguage,
+  nurseSay,
+} from './engines/nurseConversation';
 import {
   buildExternalCaregiverLinks,
   passesZeroGuessSafety,
@@ -53,28 +62,23 @@ type AppStage =
   | 'SCAN_ASK_MORE'
   | 'PATIENT_HOME';
 
-const STORAGE_PROFILE = 'drishti_profile_v3';
-const STORAGE_MEDS = 'drishti_meds_v3';
+const STORAGE_PROFILE = 'drishti_profile_v4';
+const STORAGE_MEDS = 'drishti_meds_v4';
 
 export default function App() {
-  const rawEnvKey = import.meta.env.VITE_GEMINI_API_KEY as string | undefined;
-  const geminiKey =
-    rawEnvKey &&
-    rawEnvKey.trim() !== '' &&
-    !rawEnvKey.includes('optional_') &&
-    !rawEnvKey.includes('your_optional_')
-      ? rawEnvKey.trim()
-      : '';
-
   const [stage, setStage] = useState<AppStage>('WELCOME');
+  const [nurseLang, setNurseLang] = useState<SupportedLanguage>('en-IN');
   const [voiceState, setVoiceState] = useState<'IDLE' | 'LISTENING' | 'SPEAKING'>('IDLE');
   const [liveCaption, setLiveCaption] = useState<string>('');
   const [aiMessage, setAiMessage] = useState<string>(
-    'Tap once to wake DrishtiDawa. After that, just talk—no typing or clicking needed.'
+    'Tap once to wake your home nurse. Speak in Hindi, English, or Marathi—no typing needed.'
   );
   const [statusBannerTone, setStatusBannerTone] = useState<'DEFAULT' | 'VERIFY' | 'SUCCESS' | 'ALERT'>('DEFAULT');
 
-  // Saved Caregiver + Patient Profile
+  // 5% Fallback Type Mode (95% voice-first, 5% instant fallback when mic lags on iOS)
+  const [showTypeInput, setShowTypeInput] = useState<boolean>(false);
+  const [typedText, setTypedText] = useState<string>('');
+
   const [profile, setProfile] = useState<CaregiverProfile>(() => {
     try {
       const saved = localStorage.getItem(STORAGE_PROFILE);
@@ -92,7 +96,6 @@ export default function App() {
     };
   });
 
-  // Saved Prescriptions
   const [prescriptions, setPrescriptions] = useState<PrescriptionItem[]>(() => {
     try {
       const saved = localStorage.getItem(STORAGE_MEDS);
@@ -115,6 +118,7 @@ export default function App() {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const stageRef = useRef<AppStage>(stage);
+  const langRef = useRef<SupportedLanguage>(nurseLang);
   const profileRef = useRef<CaregiverProfile>(profile);
   const pendingMedRef = useRef<PrescriptionItem | null>(pendingMedDraft);
   const prescriptionsRef = useRef<PrescriptionItem[]>(prescriptions);
@@ -123,6 +127,11 @@ export default function App() {
   useEffect(() => {
     stageRef.current = stage;
   }, [stage]);
+
+  useEffect(() => {
+    langRef.current = nurseLang;
+    voiceEngine.setLanguage(nurseLang);
+  }, [nurseLang]);
 
   useEffect(() => {
     profileRef.current = profile;
@@ -153,7 +162,6 @@ export default function App() {
   const activeMed =
     prescriptions.find((p) => p.id === activeMedId) || prescriptions[0] || INITIAL_PRESCRIPTIONS[1];
 
-  // Auto-start live camera whenever entering camera stages
   const ensureCameraOpen = useCallback(async () => {
     if (streamRef.current) {
       if (videoRef.current && videoRef.current.srcObject !== streamRef.current) {
@@ -200,7 +208,6 @@ export default function App() {
     }
   }, [stage, ensureCameraOpen]);
 
-  // Capture live webcam frame (or fallback sample canvas)
   const captureFrameToCanvas = useCallback((): HTMLCanvasElement | null => {
     const canvas = canvasRef.current;
     if (!canvas) return null;
@@ -216,10 +223,10 @@ export default function App() {
     return canvas;
   }, []);
 
-  const say = useCallback(async (text: string, keepListening = true) => {
+  const say = useCallback(async (text: string, langOverride?: SupportedLanguage, keepListening = true) => {
+    const activeLang = langOverride || langRef.current;
     setAiMessage(text);
-    const detectedLang = detectSpokenLanguage(text);
-    await voiceEngine.speakAndListen(text, detectedLang, keepListening);
+    await voiceEngine.speakAndListen(text, activeLang, keepListening);
   }, []);
 
   const dispatchCaregiverAlert = useCallback(
@@ -248,9 +255,9 @@ export default function App() {
     []
   );
 
-  // Verify medicine held in front of Grandpa's camera (with Strict Wrong-Medicine Detection)
+  // Verify medicine held in front of Elder's camera (with Strict Wrong-Medicine Detection)
   const verifyMedicineInCamera = useCallback(
-    async (spokenOverride?: string) => {
+    async () => {
       const meds = prescriptionsRef.current;
       const target =
         meds.find((m) => m.id === activeMedIdRef.current) || meds[0] || INITIAL_PRESCRIPTIONS[1];
@@ -263,9 +270,15 @@ export default function App() {
       setIsScanning(false);
       setLastConfidence(verdict.confidence);
 
+      const lang = langRef.current;
+
       if (!verdict.passedClarityCheck) {
         setStatusBannerTone('ALERT');
-        await say(verdict.verdictSpeech);
+        const unclearMsg =
+          lang === 'hi-IN'
+            ? 'कैमरा थोड़ा धुंधला या अंधेरा है। मैं अंदाज़े से दवा नहीं बताऊँगी। कृपया रोशनी में पत्ता दिखाकर दोबारा "चेक" बोलें।'
+            : verdict.verdictSpeech;
+        await say(unclearMsg, lang);
         return;
       }
 
@@ -277,17 +290,24 @@ export default function App() {
           `🛑 Wrong Pill Prevented!`,
           `${profileRef.current.patientRelation} held up ${verdict.detectedColorLabel} instead of scheduled ${target.name} ${target.dosage} (${target.stripLabel}). DrishtiDawa stopped them.`
         );
-        await say(verdict.verdictSpeech);
+        const stopMsg =
+          lang === 'hi-IN'
+            ? `रुकिए! यह गोली मत लीजिए। यह आपकी ${target.name} (${target.stripLabel}) नहीं है—यह ${verdict.detectedColorLabel} लग रही है। कृपया इसे रखकर ${target.stripLabel} उठाइए।`
+            : verdict.verdictSpeech;
+        await say(stopMsg, lang);
         return;
       }
 
       setStatusBannerTone('SUCCESS');
-      await say(spokenOverride || verdict.verdictSpeech);
+      const okMsg =
+        lang === 'hi-IN'
+          ? `बिल्कुल सही! यह ${target.name} ${target.dosage} (${target.stripLabel}) है। आप पानी के साथ 1 गोली ले सकते हैं। लेने के बाद बताइएगा, या कोई चक्कर या तकलीफ़ हो तो तुरंत बोलिएगा।`
+          : verdict.verdictSpeech;
+      await say(okMsg, lang);
     },
     [captureFrameToCanvas, dispatchCaregiverAlert, say]
   );
 
-  // Trigger a scheduled reminder in Patient Mode (e.g., 2:00 PM dose time)
   const triggerScheduledReminder = useCallback(async () => {
     const p = profileRef.current;
     const meds = prescriptionsRef.current;
@@ -297,21 +317,30 @@ export default function App() {
     setStatusBannerTone('VERIFY');
     voiceEngine.playChime(false);
 
-    const who = p.patientRelation || 'Grandfather';
-    const msg = `Namaste ${who}! It is ${med.scheduledTime}, time for your ${med.name} ${med.dosage} (${med.stripLabel}). Please show me the medicine strip in front of the camera so I can verify it.`;
-    await say(msg, true);
+    const lang = langRef.current;
+    const msg = nurseSay(lang, 'REMINDER', {
+      patientRelation: p.patientRelation || 'Grandfather',
+      medName: `${med.name} ${med.dosage}`,
+      medColor: med.stripLabel,
+      medTime: med.scheduledTime,
+    });
+    await say(msg, lang, true);
   }, [say]);
 
-  // ==================== VOICE CONVERSATION BRAIN (HANDLES EVERY STAGE) ====================
-  const handleVoiceInput = useCallback(
-    async (payload: VoiceRecognitionEventPayload) => {
-      setLiveCaption(payload.transcript);
-      if (!payload.isFinal) return;
-
-      const text = payload.transcript.trim();
+  // ==================== TRILINGUAL HOME NURSE CONVERSATION BRAIN ====================
+  const processUserUtterance = useCallback(
+    async (rawText: string, confidence = 0.94) => {
+      const text = rawText.trim();
       if (!text) return;
 
-      setLastConfidence(payload.confidence);
+      // Dynamically auto-switch language if user switches between English, Hindi, or Marathi!
+      const detectedLang = detectActiveNurseLanguage(text, langRef.current);
+      if (detectedLang !== langRef.current) {
+        setNurseLang(detectedLang);
+        langRef.current = detectedLang;
+      }
+
+      setLastConfidence(confidence);
       const currentStage = stageRef.current;
       const p = profileRef.current;
 
@@ -327,21 +356,32 @@ export default function App() {
         setStage('SETUP_CONDITION');
         setLiveCaption('');
         await say(
-          `Nice to meet you, ${parsed.caregiverName}. What health condition is your ${parsed.patientRelation.toLowerCase()} managing—like heart stroke, paralysis, high BP, diabetes, or pain?`
+          nurseSay(detectedLang, 'ASK_CONDITION', {
+            caregiverName: parsed.caregiverName,
+            patientRelation: parsed.patientRelation,
+          }),
+          detectedLang
         );
         return;
       }
 
-      // ---------- STAGE 2: PATIENT CONDITION ----------
+      // ---------- STAGE 2: PATIENT CONDITION (SUPPORTS MULTIPLE DISEASES) ----------
       if (currentStage === 'SETUP_CONDITION') {
         const condition = parsePatientConditionSpeech(text);
-        setProfile((prev) => ({ ...prev, patientCondition: condition }));
+        const mergedCondition = p.patientCondition
+          ? `${p.patientCondition}, ${condition}`
+          : condition;
+        setProfile((prev) => ({ ...prev, patientCondition: mergedCondition }));
         setStage('SETUP_CONTACT');
         setLiveCaption('');
-        // Extra 3.2s patience window so user isn't cut off while dictating phone number + Gmail
-        voiceEngine.setPatienceMs(3200);
+        voiceEngine.setPatienceMs(1900);
         await say(
-          `Understood. Take your time—please tell me your phone number and Gmail address so I can send alerts if your ${p.patientRelation.toLowerCase()} misses a dose or feels unwell.`
+          nurseSay(detectedLang, 'ASK_CONTACT', {
+            caregiverName: p.caregiverName,
+            patientRelation: p.patientRelation,
+            conditions: mergedCondition,
+          }),
+          detectedLang
         );
         return;
       }
@@ -349,7 +389,7 @@ export default function App() {
       // ---------- STAGE 3: PHONE NUMBER & GMAIL ----------
       if (currentStage === 'SETUP_CONTACT') {
         const contact = parseContactSpeech(text);
-        voiceEngine.setPatienceMs(2400);
+        voiceEngine.setPatienceMs(1400);
         setProfile((prev) => ({
           ...prev,
           caregiverPhone: contact.formattedPhone || contact.phone || prev.caregiverPhone || '+91 98765 43210',
@@ -358,7 +398,11 @@ export default function App() {
         setStage('SCAN_SHOW_STRIP');
         setLiveCaption('');
         await say(
-          `Saved your contact details, ${p.caregiverName || 'friend'}. Opening the camera now. Hold the medicine strip steady in front of the camera and tell me its name—even if you are not sure what it is for, I will check and tell you.`
+          nurseSay(detectedLang, 'ASK_SCAN_STRIP', {
+            caregiverName: p.caregiverName,
+            patientRelation: p.patientRelation,
+          }),
+          detectedLang
         );
         return;
       }
@@ -388,10 +432,26 @@ export default function App() {
         setIsScanning(false);
         setStage('SCAN_ASK_TIME');
         setLiveCaption('');
-        const truthSpeech = drugTruth
-          ? `I captured the screenshot and verified this is ${drugTruth.canonicalName} (${drugTruth.genericSalt}), ${visual.visualSignature.dominantColorLabel}. It is used for ${drugTruth.trueMedicalPurpose}. Note: ${drugTruth.safetyWarning} Now tell me what time your ${p.patientRelation.toLowerCase()} should take it—for example, after lunch at 1:30 PM?`
-          : `I captured the photo of ${draft.name} ${draft.dosage}, ${draft.visualSignature?.dominantColorLabel || draft.stripLabel}. What time should your ${p.patientRelation.toLowerCase()} take it, and what instruction should I speak—like after lunch at 1:30 PM?`;
-        await say(truthSpeech);
+
+        await say(
+          nurseSay(detectedLang, 'ASK_TIME', {
+            patientRelation: p.patientRelation,
+            medName: drugTruth ? drugTruth.canonicalName : `${draft.name} ${draft.dosage}`,
+            medSalt: drugTruth?.genericSalt,
+            medColor: visual.visualSignature.dominantColorLabel,
+            medPurpose: drugTruth
+              ? detectedLang === 'hi-IN'
+                ? drugTruth.trueMedicalPurposeHi
+                : drugTruth.trueMedicalPurpose
+              : undefined,
+            medWarning: drugTruth
+              ? detectedLang === 'hi-IN'
+                ? drugTruth.safetyWarningHi
+                : drugTruth.safetyWarning
+              : undefined,
+          }),
+          detectedLang
+        );
         return;
       }
 
@@ -413,7 +473,12 @@ export default function App() {
           setStage('SCAN_ASK_MORE');
           setLiveCaption('');
           await say(
-            `Saved ${finalized.name} for ${finalized.scheduledTime}. Say "Add another" to scan one more medicine, or say "Start" to open your ${p.patientRelation.toLowerCase()}'s companion screen.`
+            nurseSay(detectedLang, 'ASK_MORE', {
+              medName: finalized.name,
+              medTime: finalized.scheduledTime,
+              patientRelation: p.patientRelation,
+            }),
+            detectedLang
           );
         }
         return;
@@ -422,23 +487,30 @@ export default function App() {
       // ---------- STAGE 6: ADD ANOTHER OR START PATIENT MODE ----------
       if (currentStage === 'SCAN_ASK_MORE') {
         const lower = text.toLowerCase();
-        if (/\b(another|more|add|yes|haan|next|aur)\b/i.test(lower)) {
+        if (/\b(another|more|add|yes|haan|ha|ho|next|aur)\b/i.test(lower) || /(हाँ|हो|और)/.test(text)) {
           setStage('SCAN_SHOW_STRIP');
           setLiveCaption('');
           await say(
-            'Okay, hold the next medicine strip in front of the camera and tell me its name.'
+            detectedLang === 'hi-IN'
+              ? 'ठीक है, अगली दवा का पत्ता कैमरे के सामने रखकर उसका नाम बोलिए।'
+              : 'Okay, hold the next medicine strip in front of the camera and say its name.',
+            detectedLang
           );
         } else {
           setStage('PATIENT_HOME');
           setLiveCaption('');
           await say(
-            `Setup is complete! DrishtiDawa is now ready for your ${p.patientRelation.toLowerCase()}. Whenever it is medicine time, I will speak aloud and verify the tablet through the camera.`
+            nurseSay(detectedLang, 'PATIENT_READY', {
+              caregiverName: p.caregiverName,
+              patientRelation: p.patientRelation,
+            }),
+            detectedLang
           );
         }
         return;
       }
 
-      // ---------- STAGE 7: GRANDPA BEDSIDE PATIENT MODE (100% VOICE + CAMERA) ----------
+      // ---------- STAGE 7: ELDER BEDSIDE COMPANION ----------
       if (currentStage === 'PATIENT_HOME') {
         const meds = prescriptionsRef.current;
         const currentTarget =
@@ -446,7 +518,6 @@ export default function App() {
         const parsed = parsePatientUtterance(text, meds, currentTarget);
         setLiveCaption('');
 
-        // 1. Combined Dose Taken + Discomfort/Dizziness
         if (parsed.intent === 'TAKEN_WITH_SYMPTOM') {
           const med = parsed.matchedPrescription || currentTarget;
           setPrescriptions((prev) =>
@@ -454,26 +525,31 @@ export default function App() {
           );
           setStatusBannerTone('ALERT');
           voiceEngine.playChime(true);
-          const caregiverLabel = p.caregiverName || 'your family';
+          const cg = p.caregiverName || 'your family';
           await say(
-            `I have marked ${med.name} as taken, and I am sending an urgent alert to ${caregiverLabel} about your ${parsed.matchedSymptom || 'discomfort'}. Please sit down and rest.`
+            detectedLang === 'hi-IN'
+              ? `मैंने ${med.name} दर्ज कर ली है, और ${cg} को आपकी तकलीफ़ के बारे में तुरंत अलर्ट भेज दिया है। कृपया बैठकर आराम कीजिए।`
+              : `I have marked ${med.name} as taken and sent an urgent alert to ${cg} about your ${parsed.matchedSymptom || 'discomfort'}. Please sit down and rest.`,
+            detectedLang
           );
           dispatchCaregiverAlert(
             'EMERGENCY',
             `🚨 Urgent: ${p.patientRelation} took ${med.name} but feels ${parsed.matchedSymptom || 'unwell'}`,
-            `${p.patientRelation} confirmed taking ${med.name} ${med.dosage} and reported "${text}". Please check in immediately.`,
+            `${p.patientRelation} confirmed taking ${med.name} ${med.dosage} and reported "${text}".`,
             text
           );
           return;
         }
 
-        // 2. Discomfort / Dizziness / Pain
         if (parsed.intent === 'REPORT_SYMPTOM') {
           setStatusBannerTone('ALERT');
           voiceEngine.playChime(true);
-          const caregiverLabel = p.caregiverName || 'your family';
+          const cg = p.caregiverName || 'your family';
           await say(
-            `Please sit down and rest. I am alerting ${caregiverLabel} on WhatsApp and email right now about your ${parsed.matchedSymptom || 'discomfort'}.`
+            detectedLang === 'hi-IN'
+              ? `कृपया आराम से बैठ जाइए। मैं अभी ${cg} को व्हाट्सएप और ईमेल पर अलर्ट भेज रही हूँ।`
+              : `Please sit down and rest. I am alerting ${cg} right now about your ${parsed.matchedSymptom || 'discomfort'}.`,
+            detectedLang
           );
           dispatchCaregiverAlert(
             'EMERGENCY',
@@ -484,25 +560,29 @@ export default function App() {
           return;
         }
 
-        // 3. Zero-Guess Safety Rule (<70% confidence)
-        if (!passesZeroGuessSafety(payload.confidence)) {
+        if (!passesZeroGuessSafety(confidence)) {
           setStatusBannerTone('ALERT');
           await say(
-            'There is too much background noise. I will not guess your medicine. Please say clearly: "Check my medicine", or "Yes, I took it".'
+            detectedLang === 'hi-IN'
+              ? 'कमरे में थोड़ा शोर है। मैं अंदाज़ा नहीं लगाऊँगी—कृपया साफ़ बोलिए "चेक करो" या "गोली ले ली"।'
+              : 'There is background noise. I will not guess your medicine. Please say clearly: "Check", or "I took it".',
+            detectedLang
           );
           return;
         }
 
-        // 4. Grandpa confirms he took the pill ("Yes", "Okay", "Goli le liya")
         if (parsed.intent === 'CONFIRM_TAKEN' || parsed.intent === 'YES') {
           const med = parsed.matchedPrescription || currentTarget;
           setPrescriptions((prev) =>
             prev.map((m) => (m.id === med.id ? { ...m, status: 'TAKEN' } : m))
           );
           setStatusBannerTone('SUCCESS');
-          const caregiverLabel = p.caregiverName || 'your family';
+          const cg = p.caregiverName || 'your family';
           await say(
-            `Great! I have marked ${med.name} ${med.dosage} as taken and notified ${caregiverLabel}. Tell me anytime if you feel any discomfort.`
+            detectedLang === 'hi-IN'
+              ? `बहुत बढ़िया! ${med.name} ${med.dosage} दर्ज हो गई है और ${cg} को सूचना भेज दी गई है।`
+              : `Great! I have marked ${med.name} ${med.dosage} as taken and notified ${cg}. Tell me anytime if you feel any discomfort.`,
+            detectedLang
           );
           dispatchCaregiverAlert(
             'SUCCESS',
@@ -513,8 +593,11 @@ export default function App() {
           return;
         }
 
-        // 5. Grandpa asks to check/identify medicine ("Show me", "Which medicine", "Dawa", "Check")
-        if (parsed.intent === 'IDENTIFY_PILL' || /\b(check|verify|show|ready|okay|ok|see)\b/i.test(text.toLowerCase())) {
+        if (
+          parsed.intent === 'IDENTIFY_PILL' ||
+          /\b(check|verify|show|ready|okay|ok|see|dekho|batao)\b/i.test(text.toLowerCase()) ||
+          /(चेक|देखो|बताओ|कौन सी)/.test(text)
+        ) {
           if (parsed.matchedPrescription) {
             setActiveMedId(parsed.matchedPrescription.id);
           }
@@ -525,39 +608,43 @@ export default function App() {
         if (parsed.intent === 'NO') {
           setStatusBannerTone('ALERT');
           await say(
-            'Okay, do not take that tablet. Hold the other strip in front of the camera and say "Check" so I can verify it.'
+            detectedLang === 'hi-IN'
+              ? 'ठीक है, यह गोली मत लीजिए। दूसरा पत्ता कैमरे के सामने दिखाकर "चेक" बोलिए।'
+              : 'Okay, do not take that tablet. Hold the other strip in front of the camera and say "Check".',
+            detectedLang
           );
           return;
         }
 
-        // Default gentle prompt
         await say(
-          'Hold your medicine strip in front of the camera and say "Check", or say "I took it", or tell me if you feel any discomfort.'
+          detectedLang === 'hi-IN'
+            ? 'दवा का पत्ता कैमरे के सामने दिखाकर "चेक" बोलिए, या "गोली ले ली" बोलिए।'
+            : 'Hold your medicine strip in front of the camera and say "Check", or say "I took it".',
+          detectedLang
         );
       }
     },
     [captureFrameToCanvas, dispatchCaregiverAlert, say, verifyMedicineInCamera]
   );
 
-  // Bind VoiceEngine listeners once
+  // Bind VoiceEngine listeners
   useEffect(() => {
-    voiceEngine.onResult((p) => {
-      void handleVoiceInput(p);
+    voiceEngine.onResult((p: VoiceRecognitionEventPayload) => {
+      setLiveCaption(p.transcript);
+      if (p.isFinal) {
+        void processUserUtterance(p.transcript, p.confidence);
+      }
     });
     voiceEngine.onStatusChange((st) => {
       setVoiceState(st);
     });
-  }, [handleVoiceInput]);
+  }, [processUserUtterance]);
 
-  // Single tap from Welcome Screen starts the 100% voice-only setup
   const handleStartVoiceSetup = async () => {
     setStage('SETUP_WHO');
-    await say(
-      'Namaste! Welcome to DrishtiDawa. I will set everything up by voice—you do not need to type. Tell me your name, and who you are setting this up for, like your father or grandfather?'
-    );
+    await say(nurseSay(nurseLang, 'WELCOME_Q1'), nurseLang);
   };
 
-  // Single tap to go straight to Bedside Patient Companion if already set up
   const handleEnterPatientMode = async () => {
     setStage('PATIENT_HOME');
     await triggerScheduledReminder();
@@ -581,16 +668,26 @@ export default function App() {
     setStage('WELCOME');
     setStatusBannerTone('DEFAULT');
     setLiveCaption('');
-    setAiMessage('Tap once to wake DrishtiDawa. After that, just talk—no typing or clicking needed.');
+    setShowTypeInput(false);
+    setAiMessage('Tap once to wake your home nurse. Speak in Hindi, English, or Marathi—no typing needed.');
+  };
+
+  const handleTypedSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!typedText.trim()) return;
+    const msg = typedText.trim();
+    setTypedText('');
+    setShowTypeInput(false);
+    void processUserUtterance(msg, 0.98);
   };
 
   const hasSavedProfile = Boolean(profile.caregiverName);
 
   return (
     <div className="min-h-screen bg-slate-950 text-white flex items-center justify-center sm:p-4">
-      {/* ==================== MOBILE PHONE SHELL ==================== */}
+      {/* ==================== CLEAN MOBILE PHONE SHELL ==================== */}
       <div className="w-full sm:max-w-[420px] min-h-screen sm:min-h-[820px] sm:max-h-[860px] bg-slate-900 sm:rounded-[40px] sm:border-[6px] sm:border-slate-800 shadow-2xl flex flex-col overflow-hidden relative">
-        {/* Subtle Phone Top Status Header */}
+        {/* Phone Top Header */}
         <header className="px-5 pt-4 pb-3 flex items-center justify-between border-b border-slate-800/80 bg-slate-900/95">
           <div className="flex items-center gap-2.5">
             <div className="w-8 h-8 rounded-xl bg-amber-400 text-slate-950 flex items-center justify-center shadow">
@@ -602,16 +699,15 @@ export default function App() {
               </h1>
               <p className="text-[10px] text-slate-400 font-semibold mt-0.5">
                 {stage === 'PATIENT_HOME'
-                  ? `${profile.patientRelation || 'Elder'} Bedside Companion`
+                  ? `${profile.patientRelation || 'Elder'} Home Nurse`
                   : stage === 'WELCOME'
-                  ? 'Voice & Vision Medicine Care'
-                  : 'Voice-Guided Setup'}
+                  ? 'Personal Voice & Vision Nurse'
+                  : 'Voice Setup'}
               </p>
             </div>
           </div>
 
           <div className="flex items-center gap-2">
-            {/* Live Ears / Mouth Indicator Dot */}
             <span
               className={`px-2.5 py-1 rounded-full text-[10px] font-black flex items-center gap-1.5 ${
                 voiceState === 'LISTENING'
@@ -650,27 +746,25 @@ export default function App() {
           </div>
         </header>
 
-        {/* Hidden canvas used for auto frame capture & OCR */}
         <canvas ref={canvasRef} className="hidden" />
 
-        {/* ==================== MAIN PHONE SCREEN BODY ==================== */}
+        {/* ==================== MAIN SCREEN BODY ==================== */}
         <main className="flex-1 flex flex-col justify-between p-5 overflow-y-auto gap-4">
           {/* ---------- 1. WELCOME SCREEN ---------- */}
           {stage === 'WELCOME' && (
             <div className="flex-1 flex flex-col items-center justify-center text-center gap-7 py-6">
               <div className="space-y-2">
                 <span className="px-3 py-1 rounded-full bg-amber-400/15 text-amber-300 text-xs font-bold border border-amber-400/30">
-                  100% Voice-First • Zero Typing
+                  Home Nurse on Mobile • Hindi, English & Marathi
                 </span>
                 <h2 className="text-3xl font-black tracking-tight text-white">
                   Welcome to <span className="text-amber-400">DrishtiDawa</span>
                 </h2>
                 <p className="text-sm text-slate-300 max-w-[300px] mx-auto leading-relaxed">
-                  Just speak to set up medicines for your parents or grandparents. No typing, no login—only voice and camera.
+                  Speak in Hindi, English, or Marathi to set up medicines for your parents or grandparents. No login, no typing.
                 </p>
               </div>
 
-              {/* Single Pulsing Voice Orb */}
               <button
                 type="button"
                 onClick={() => void handleStartVoiceSetup()}
@@ -679,7 +773,7 @@ export default function App() {
                 <span className="absolute inset-0 rounded-full border-4 border-amber-300/60 animate-ping opacity-30" />
                 <Mic className="w-12 h-12 stroke-[2.5] mb-1" />
                 <span className="font-black text-sm tracking-tight">Tap to Begin</span>
-                <span className="text-[10px] font-bold opacity-80">Voice Setup</span>
+                <span className="text-[10px] font-bold opacity-80">Speak Naturally</span>
               </button>
 
               {hasSavedProfile && (
@@ -692,18 +786,12 @@ export default function App() {
                   <span>Open {profile.patientRelation}'s Companion ({profile.caregiverName})</span>
                 </button>
               )}
-
-              <div className="text-[11px] text-slate-400 space-y-1 max-w-[290px]">
-                <p>Ears listen in English, Hindi & Marathi.</p>
-                <p>Eyes verify medicine strips live via camera.</p>
-              </div>
             </div>
           )}
 
-          {/* ---------- 2. VOICE-GUIDED CAREGIVER SETUP (3 STEPS, ZERO TYPING) ---------- */}
+          {/* ---------- 2. VOICE-GUIDED SETUP ---------- */}
           {(stage === 'SETUP_WHO' || stage === 'SETUP_CONDITION' || stage === 'SETUP_CONTACT') && (
             <div className="flex-1 flex flex-col justify-between gap-4">
-              {/* Step Dots */}
               <div className="flex items-center justify-center gap-2 pt-1">
                 {['SETUP_WHO', 'SETUP_CONDITION', 'SETUP_CONTACT'].map((st, idx) => (
                   <div
@@ -719,20 +807,18 @@ export default function App() {
                 ))}
               </div>
 
-              {/* AI Voice Question Bubble */}
               <div className="bg-slate-950 border border-amber-400/40 rounded-3xl p-5 shadow-lg space-y-2">
                 <div className="flex items-center gap-2 text-amber-400 text-xs font-black uppercase">
                   <Volume2 className="w-4 h-4" />
-                  <span>DrishtiDawa</span>
+                  <span>DrishtiDawa Home Nurse</span>
                 </div>
-                <p className="text-lg font-bold text-white leading-snug">{aiMessage}</p>
+                <p className="text-base font-bold text-white leading-snug">{aiMessage}</p>
               </div>
 
-              {/* Live Voice-Filled Profile Card */}
               <div className="bg-slate-950/70 border border-slate-800 rounded-2xl p-4 space-y-2.5 text-xs">
                 <div className="flex items-center justify-between">
                   <span className="text-slate-400 flex items-center gap-1.5">
-                    <UserCheck className="w-3.5 h-3.5 text-amber-400" /> Who is setting up
+                    <UserCheck className="w-3.5 h-3.5 text-amber-400" /> Setup by
                   </span>
                   <span className="font-bold text-white">
                     {profile.caregiverName
@@ -762,20 +848,63 @@ export default function App() {
                 </div>
               </div>
 
-              {/* Live Spoken Waveform & Transcript */}
-              <div className="flex flex-col items-center gap-2 pb-2">
-                <div
-                  className={`w-16 h-16 rounded-full flex items-center justify-center transition-all ${
-                    voiceState === 'LISTENING'
-                      ? 'bg-emerald-500 text-slate-950 shadow-[0_0_30px_rgba(16,185,129,0.5)] animate-pulse'
-                      : 'bg-amber-400/20 text-amber-300 border border-amber-400/40'
-                  }`}
-                >
-                  <Mic className="w-7 h-7" />
+              {/* Live Voice Bar + 5% Fallback Type Toggle */}
+              <div className="flex flex-col items-center gap-2 pb-1">
+                <div className="flex items-center gap-3">
+                  <button
+                    type="button"
+                    onClick={() => voiceEngine.flushNow()}
+                    className={`w-16 h-16 rounded-full flex items-center justify-center transition-all ${
+                      voiceState === 'LISTENING'
+                        ? 'bg-emerald-500 text-slate-950 shadow-[0_0_30px_rgba(16,185,129,0.5)] animate-pulse'
+                        : 'bg-amber-400/20 text-amber-300 border border-amber-400/40'
+                    }`}
+                    title="Tap if finished speaking"
+                  >
+                    <Mic className="w-7 h-7" />
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setShowTypeInput((p) => !p)}
+                    className="p-3 rounded-full bg-slate-800 text-slate-300 hover:text-amber-300 border border-slate-700"
+                    title="Switch to Type (5% fallback)"
+                  >
+                    <Keyboard className="w-5 h-5" />
+                  </button>
                 </div>
+
                 <p className="text-xs text-center font-semibold text-emerald-300 min-h-[20px]">
-                  {liveCaption ? `“${liveCaption}”` : 'Speak naturally—DrishtiDawa is listening…'}
+                  {liveCaption ? `“${liveCaption}”` : 'Speak in Hindi, English, or Marathi…'}
                 </p>
+
+                {liveCaption && (
+                  <button
+                    type="button"
+                    onClick={() => voiceEngine.flushNow()}
+                    className="px-3 py-1 rounded-full bg-amber-400 text-slate-950 font-black text-[11px]"
+                  >
+                    Confirm & Continue →
+                  </button>
+                )}
+
+                {showTypeInput && (
+                  <form onSubmit={handleTypedSubmit} className="w-full flex gap-2 mt-1">
+                    <input
+                      type="text"
+                      value={typedText}
+                      onChange={(e) => setTypedText(e.target.value)}
+                      placeholder="Type your answer if mic lags…"
+                      className="flex-1 bg-slate-950 border border-amber-400/50 rounded-xl px-3 py-2 text-xs text-white focus:outline-none"
+                    />
+                    <button
+                      type="submit"
+                      className="px-3 py-2 rounded-xl bg-amber-400 text-slate-950 font-black text-xs"
+                    >
+                      <Send className="w-4 h-4" />
+                    </button>
+                  </form>
+                )}
               </div>
             </div>
           )}
@@ -783,7 +912,6 @@ export default function App() {
           {/* ---------- 3. VOICE + AUTO-CAMERA MEDICINE ENROLLMENT ---------- */}
           {(stage === 'SCAN_SHOW_STRIP' || stage === 'SCAN_ASK_TIME' || stage === 'SCAN_ASK_MORE') && (
             <div className="flex-1 flex flex-col justify-between gap-3">
-              {/* Auto-Opened Camera Feed */}
               <div className="relative rounded-3xl overflow-hidden bg-slate-950 border-2 border-amber-400/60 aspect-[4/3] shadow-xl">
                 <video
                   ref={videoRef}
@@ -798,19 +926,17 @@ export default function App() {
                   </div>
                 )}
 
-                {/* Framing Guide */}
                 <div className="absolute inset-4 border-2 border-dashed border-emerald-400/70 rounded-2xl pointer-events-none flex items-end justify-center pb-2">
                   <span className="px-2.5 py-0.5 rounded-full bg-slate-950/85 text-emerald-300 text-[10px] font-black uppercase">
                     {isScanning
-                      ? 'Capturing & Analyzing Strip…'
+                      ? 'Scanning & Verifying Drug Truth…'
                       : stage === 'SCAN_SHOW_STRIP'
                       ? 'Hold medicine strip here & speak name'
-                      : 'Strip Captured ✓'}
+                      : 'Screenshot Captured ✓'}
                   </span>
                 </div>
               </div>
 
-              {/* Captured Strip Preview Card (shown after auto-screenshot) */}
               {pendingMedDraft && (
                 <div className="bg-slate-950 border border-emerald-500/50 rounded-2xl p-3 flex items-center gap-3">
                   {pendingMedDraft.visualSignature?.thumbnailDataUrl && (
@@ -824,44 +950,71 @@ export default function App() {
                     <div className="font-black text-emerald-300">
                       {pendingMedDraft.name} {pendingMedDraft.dosage}
                     </div>
-                    <div className="text-slate-300">
-                      {pendingMedDraft.visualSignature?.dominantColorLabel} •{' '}
-                      {pendingMedDraft.visualSignature?.patternSummary}
+                    <div className="text-slate-300 text-[11px]">
+                      {pendingMedDraft.purpose}
                     </div>
                   </div>
                 </div>
               )}
 
-              {/* AI Spoken Prompt */}
               <div className="bg-slate-950 border border-slate-800 rounded-2xl p-4 space-y-1.5">
                 <div className="text-[10px] font-black uppercase text-amber-400 flex items-center gap-1.5">
-                  <Volume2 className="w-3.5 h-3.5" /> DrishtiDawa
+                  <Volume2 className="w-3.5 h-3.5" /> DrishtiDawa Home Nurse
                 </div>
                 <p className="text-sm font-bold text-white leading-snug">{aiMessage}</p>
               </div>
 
-              {/* Live Voice Orb */}
               <div className="flex flex-col items-center gap-1.5 pb-1">
-                <div
-                  className={`w-14 h-14 rounded-full flex items-center justify-center ${
-                    voiceState === 'LISTENING'
-                      ? 'bg-emerald-500 text-slate-950 animate-pulse shadow-[0_0_25px_rgba(16,185,129,0.5)]'
-                      : 'bg-amber-400/20 text-amber-300'
-                  }`}
-                >
-                  <Mic className="w-6 h-6" />
+                <div className="flex items-center gap-3">
+                  <button
+                    type="button"
+                    onClick={() => voiceEngine.flushNow()}
+                    className={`w-14 h-14 rounded-full flex items-center justify-center ${
+                      voiceState === 'LISTENING'
+                        ? 'bg-emerald-500 text-slate-950 animate-pulse shadow-[0_0_25px_rgba(16,185,129,0.5)]'
+                        : 'bg-amber-400/20 text-amber-300'
+                    }`}
+                  >
+                    <Mic className="w-6 h-6" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowTypeInput((p) => !p)}
+                    className="p-2.5 rounded-full bg-slate-800 text-slate-300 hover:text-amber-300 border border-slate-700"
+                    title="Type instead"
+                  >
+                    <Keyboard className="w-4 h-4" />
+                  </button>
                 </div>
+
                 <p className="text-xs text-emerald-300 font-semibold text-center min-h-[18px]">
-                  {liveCaption ? `“${liveCaption}”` : 'Listening to your voice…'}
+                  {liveCaption ? `“${liveCaption}”` : 'Listening live…'}
                 </p>
+
+                {showTypeInput && (
+                  <form onSubmit={handleTypedSubmit} className="w-full flex gap-2 mt-1">
+                    <input
+                      type="text"
+                      value={typedText}
+                      onChange={(e) => setTypedText(e.target.value)}
+                      placeholder="Type medicine name or time (e.g. Zerodol-MR / Ketorol-DT)…"
+                      className="flex-1 bg-slate-950 border border-amber-400/50 rounded-xl px-3 py-2 text-xs text-white focus:outline-none"
+                    />
+                    <button
+                      type="submit"
+                      className="px-3 py-2 rounded-xl bg-amber-400 text-slate-950 font-black text-xs"
+                    >
+                      <Send className="w-4 h-4" />
+                    </button>
+                  </form>
+                )}
               </div>
             </div>
           )}
 
-          {/* ---------- 4. GRANDPA BEDSIDE PATIENT COMPANION ---------- */}
+          {/* ---------- 4. ELDER BEDSIDE COMPANION ---------- */}
           {stage === 'PATIENT_HOME' && (
             <div className="flex-1 flex flex-col justify-between gap-3">
-              {/* High-Contrast Patient Status Card */}
               <div
                 className={`rounded-3xl p-4 border-2 transition-all ${
                   statusBannerTone === 'ALERT'
@@ -885,7 +1038,6 @@ export default function App() {
                 <p className="text-xs font-bold mt-1 opacity-95 leading-snug">{aiMessage}</p>
               </div>
 
-              {/* Live Camera Eyes (Auto-Open for Grandpa to Show Strip) */}
               <div className="relative rounded-3xl overflow-hidden bg-slate-950 border-2 border-slate-700 aspect-[4/3]">
                 <video
                   ref={videoRef}
@@ -914,7 +1066,6 @@ export default function App() {
                 </div>
               </div>
 
-              {/* Compact Medicine Memory Strip */}
               <div className="flex gap-2 overflow-x-auto pb-1">
                 {prescriptions.map((med) => (
                   <div
@@ -939,7 +1090,6 @@ export default function App() {
                 ))}
               </div>
 
-              {/* Latest Caregiver Alert Card (if triggered) */}
               {alerts.length > 0 && (
                 <div
                   className={`rounded-2xl p-3 border text-xs space-y-1.5 ${
@@ -978,31 +1128,61 @@ export default function App() {
                 </div>
               )}
 
-              {/* Bottom Hands-Free Voice Orb */}
-              <div className="flex items-center justify-between bg-slate-950 border border-slate-800 rounded-2xl px-4 py-2.5">
-                <div className="flex items-center gap-3 min-w-0">
-                  <div
-                    className={`w-10 h-10 rounded-full shrink-0 flex items-center justify-center ${
-                      voiceState === 'LISTENING'
-                        ? 'bg-emerald-500 text-slate-950 animate-pulse'
-                        : 'bg-amber-400/20 text-amber-300'
-                    }`}
+              {/* Bottom Voice Orb + 5% Fallback Type Toggle */}
+              <div className="space-y-2">
+                <div className="flex items-center justify-between bg-slate-950 border border-slate-800 rounded-2xl px-4 py-2.5">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <button
+                      type="button"
+                      onClick={() => voiceEngine.flushNow()}
+                      className={`w-10 h-10 rounded-full shrink-0 flex items-center justify-center ${
+                        voiceState === 'LISTENING'
+                          ? 'bg-emerald-500 text-slate-950 animate-pulse'
+                          : 'bg-amber-400/20 text-amber-300'
+                      }`}
+                    >
+                      <Mic className="w-5 h-5" />
+                    </button>
+                    <div className="min-w-0">
+                      <div className="text-xs font-black text-white">
+                        {voiceState === 'LISTENING'
+                          ? 'Listening Live — Just Speak'
+                          : voiceState === 'SPEAKING'
+                          ? 'Home Nurse Speaking…'
+                          : 'Voice Companion Ready'}
+                      </div>
+                      <div className="text-[11px] text-emerald-300 truncate">
+                        {liveCaption ? `“${liveCaption}”` : 'Say "Check", "I took it", or "Chakkar aa raha hai"'}
+                      </div>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setShowTypeInput((p) => !p)}
+                    className="p-2 rounded-xl bg-slate-900 text-slate-300 hover:text-amber-300 border border-slate-800 shrink-0"
+                    title="Type instead"
                   >
-                    <Mic className="w-5 h-5" />
-                  </div>
-                  <div className="min-w-0">
-                    <div className="text-xs font-black text-white">
-                      {voiceState === 'LISTENING'
-                        ? 'Ears Active — Just Speak'
-                        : voiceState === 'SPEAKING'
-                        ? 'DrishtiDawa Speaking…'
-                        : 'Voice Companion Ready'}
-                    </div>
-                    <div className="text-[11px] text-emerald-300 truncate">
-                      {liveCaption ? `“${liveCaption}”` : 'Say "Check", "I took it", or "Feeling dizzy"'}
-                    </div>
-                  </div>
+                    <Keyboard className="w-4 h-4" />
+                  </button>
                 </div>
+
+                {showTypeInput && (
+                  <form onSubmit={handleTypedSubmit} className="w-full flex gap-2">
+                    <input
+                      type="text"
+                      value={typedText}
+                      onChange={(e) => setTypedText(e.target.value)}
+                      placeholder='Type "Check", "Goli le liya", or "Chakkar"…'
+                      className="flex-1 bg-slate-950 border border-amber-400/50 rounded-xl px-3 py-2 text-xs text-white focus:outline-none"
+                    />
+                    <button
+                      type="submit"
+                      className="px-3 py-2 rounded-xl bg-amber-400 text-slate-950 font-black text-xs"
+                    >
+                      <Send className="w-4 h-4" />
+                    </button>
+                  </form>
+                )}
               </div>
             </div>
           )}
