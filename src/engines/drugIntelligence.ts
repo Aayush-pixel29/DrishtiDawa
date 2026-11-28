@@ -1,0 +1,574 @@
+import { levenshteinSimilarity } from './phoneticMatcher';
+import { phoneticKey } from './medicalVocabulary';
+
+/**
+ * Generic medicine identification from a strip's printed text.
+ *
+ * NO specific brands or test strips are hard-coded. It works for ANY strip by:
+ *  1. Reading the composition line ("Each tablet contains: <Salt> IP <strength>").
+ *  2. Spell-correcting OCR'd words against a vocabulary of common GENERIC salts.
+ *  3. Classifying unknown salts by WHO INN naming stems (-sartan = BP, -statin = cholesterol, ...).
+ *  4. Reading the brand name from the label and reconciling it with what the user said,
+ *     even if mispronounced (phonetic matching).
+ *  5. Optionally checking spelling against the free, key-less NIH RxNav service — skipped silently when offline.
+ */
+
+export type DrugClass =
+  | 'BP'
+  | 'CHOLESTEROL'
+  | 'DIABETES'
+  | 'ACIDITY'
+  | 'PAIN'
+  | 'MUSCLE_RELAXANT'
+  | 'ANTIBIOTIC'
+  | 'BLOOD_THINNER'
+  | 'SLEEP_ANXIETY'
+  | 'ALLERGY'
+  | 'DEPRESSION'
+  | 'THYROID'
+  | 'SUPPLEMENT'
+  | 'SEIZURE'
+  | 'PARKINSON'
+  | 'MEMORY'
+  | 'NAUSEA'
+  | 'NERVE_PAIN'
+  | 'ASTHMA'
+  | 'HEART'
+  | 'DIURETIC'
+  | 'STEROID'
+  | 'ANTIVIRAL'
+  | 'ANTIFUNGAL'
+  | 'UNKNOWN';
+
+interface ClassInfo {
+  purposeEn: string;
+  purposeHi: string;
+  safetyEn: string;
+  safetyHi: string;
+}
+
+export const CLASS_INFO: Record<DrugClass, ClassInfo> = {
+  BP: {
+    purposeEn: 'blood pressure control',
+    purposeHi: 'ब्लड प्रेशर (बीपी) कंट्रोल',
+    safetyEn: 'Take at the same time daily. Stand up slowly to avoid dizziness.',
+    safetyHi: 'रोज़ एक ही समय पर लें। चक्कर से बचने के लिए धीरे से खड़े हों।',
+  },
+  CHOLESTEROL: {
+    purposeEn: 'lowering cholesterol and protecting the heart',
+    purposeHi: 'कोलेस्ट्रॉल कम करने और दिल की सुरक्षा',
+    safetyEn: 'Usually taken at night. Report unexplained muscle pain.',
+    safetyHi: 'अक्सर रात में ली जाती है। मांसपेशियों में दर्द हो तो बताएं।',
+  },
+  DIABETES: {
+    purposeEn: 'blood sugar (diabetes) control',
+    purposeHi: 'शुगर (डायबिटीज़) कंट्रोल',
+    safetyEn: 'Take with food. Never skip meals after taking it.',
+    safetyHi: 'खाने के साथ लें। लेने के बाद खाना न छोड़ें।',
+  },
+  ACIDITY: {
+    purposeEn: 'acidity, gas and stomach protection',
+    purposeHi: 'एसिडिटी, गैस और पेट की सुरक्षा',
+    safetyEn: 'Best taken before a meal, usually before breakfast.',
+    safetyHi: 'खाने से पहले, अक्सर नाश्ते से पहले लें।',
+  },
+  PAIN: {
+    purposeEn: 'pain, swelling or fever relief',
+    purposeHi: 'दर्द, सूजन या बुखार से राहत',
+    safetyEn: 'Take after food to protect the stomach. Do not take extra doses.',
+    safetyHi: 'पेट की सुरक्षा के लिए खाने के बाद लें। अतिरिक्त डोज़ न लें।',
+  },
+  MUSCLE_RELAXANT: {
+    purposeEn: 'relaxing tight or painful muscles',
+    purposeHi: 'जकड़ी या दर्द वाली मांसपेशियों को आराम',
+    safetyEn: 'May cause drowsiness. Walk carefully after taking it.',
+    safetyHi: 'नींद आ सकती है। लेने के बाद संभलकर चलें।',
+  },
+  ANTIBIOTIC: {
+    purposeEn: 'treating a bacterial infection',
+    purposeHi: 'बैक्टीरियल इन्फेक्शन का इलाज',
+    safetyEn: 'Finish the full course exactly as prescribed.',
+    safetyHi: 'डॉक्टर ने जितने दिन कहा है, पूरा कोर्स पूरा करें।',
+  },
+  BLOOD_THINNER: {
+    purposeEn: 'thinning blood to prevent heart attack and stroke',
+    purposeHi: 'खून पतला करके हार्ट अटैक और स्ट्रोक से बचाव',
+    safetyEn: 'Never skip or double a dose. Report unusual bleeding or bruising.',
+    safetyHi: 'डोज़ न छोड़ें, न डबल करें। असामान्य खून बहे तो तुरंत बताएं।',
+  },
+  SLEEP_ANXIETY: {
+    purposeEn: 'sleep or anxiety',
+    purposeHi: 'नींद या घबराहट',
+    safetyEn: 'Causes drowsiness and fall risk in elders. Take only as prescribed.',
+    safetyHi: 'बुज़ुर्गों में नींद और गिरने का खतरा। केवल डॉक्टर के कहे अनुसार लें।',
+  },
+  ALLERGY: {
+    purposeEn: 'allergy, cold or itching',
+    purposeHi: 'एलर्जी, सर्दी या खुजली',
+    safetyEn: 'May cause mild drowsiness.',
+    safetyHi: 'हल्की नींद आ सकती है।',
+  },
+  DEPRESSION: {
+    purposeEn: 'mood and depression',
+    purposeHi: 'मूड और डिप्रेशन',
+    safetyEn: 'Do not stop suddenly without the doctor.',
+    safetyHi: 'डॉक्टर से पूछे बिना अचानक बंद न करें।',
+  },
+  THYROID: {
+    purposeEn: 'thyroid hormone balance',
+    purposeHi: 'थायरॉइड हार्मोन संतुलन',
+    safetyEn: 'Take on an empty stomach in the morning.',
+    safetyHi: 'सुबह खाली पेट लें।',
+  },
+  SUPPLEMENT: {
+    purposeEn: 'vitamin or mineral supplement',
+    purposeHi: 'विटामिन या मिनरल सप्लीमेंट',
+    safetyEn: 'Usually taken after a meal.',
+    safetyHi: 'अक्सर खाने के बाद ली जाती है।',
+  },
+  SEIZURE: {
+    purposeEn: 'preventing seizures (fits)',
+    purposeHi: 'दौरे (मिर्गी) से बचाव',
+    safetyEn: 'Never miss a dose.',
+    safetyHi: 'कोई भी डोज़ न छोड़ें।',
+  },
+  PARKINSON: {
+    purposeEn: "Parkinson's tremor and stiffness",
+    purposeHi: 'पार्किंसन के कंपन और जकड़न',
+    safetyEn: 'Keep exact timing between doses.',
+    safetyHi: 'डोज़ के बीच का समय ठीक रखें।',
+  },
+  MEMORY: {
+    purposeEn: 'memory support',
+    purposeHi: 'याददाश्त में सहायता',
+    safetyEn: 'Take at the same time daily.',
+    safetyHi: 'रोज़ एक ही समय पर लें।',
+  },
+  NAUSEA: {
+    purposeEn: 'nausea and vomiting',
+    purposeHi: 'जी मिचलाना और उल्टी',
+    safetyEn: 'Take before food if prescribed.',
+    safetyHi: 'डॉक्टर कहें तो खाने से पहले लें।',
+  },
+  NERVE_PAIN: {
+    purposeEn: 'nerve pain and tingling',
+    purposeHi: 'नसों का दर्द और झनझनाहट',
+    safetyEn: 'May cause dizziness or sleepiness.',
+    safetyHi: 'चक्कर या नींद आ सकती है।',
+  },
+  ASTHMA: {
+    purposeEn: 'breathing, asthma or allergy',
+    purposeHi: 'सांस, अस्थमा या एलर्जी',
+    safetyEn: 'Take regularly, not only when breathless.',
+    safetyHi: 'सिर्फ सांस फूलने पर नहीं, नियमित लें।',
+  },
+  HEART: {
+    purposeEn: 'heart rhythm or chest pain (angina)',
+    purposeHi: 'दिल की धड़कन या सीने के दर्द (एंजाइना)',
+    safetyEn: 'Never stop suddenly. Report chest pain immediately.',
+    safetyHi: 'अचानक बंद न करें। सीने में दर्द हो तो तुरंत बताएं।',
+  },
+  DIURETIC: {
+    purposeEn: 'removing extra water and lowering BP',
+    purposeHi: 'शरीर से अतिरिक्त पानी निकालना और बीपी कम करना',
+    safetyEn: 'Take in the morning to avoid night-time bathroom trips.',
+    safetyHi: 'सुबह लें ताकि रात में बार-बार बाथरूम न जाना पड़े।',
+  },
+  STEROID: {
+    purposeEn: 'reducing inflammation (steroid)',
+    purposeHi: 'सूजन कम करना (स्टेरॉयड)',
+    safetyEn: 'Take after food. Never stop suddenly.',
+    safetyHi: 'खाने के बाद लें। अचानक बंद न करें।',
+  },
+  ANTIVIRAL: {
+    purposeEn: 'treating a viral infection',
+    purposeHi: 'वायरल इन्फेक्शन का इलाज',
+    safetyEn: 'Complete the full course.',
+    safetyHi: 'पूरा कोर्स पूरा करें।',
+  },
+  ANTIFUNGAL: {
+    purposeEn: 'treating a fungal infection',
+    purposeHi: 'फंगल इन्फेक्शन का इलाज',
+    safetyEn: 'Complete the full course.',
+    safetyHi: 'पूरा कोर्स पूरा करें।',
+  },
+  UNKNOWN: {
+    purposeEn: 'a purpose I could not confirm from the label',
+    purposeHi: 'ऐसे काम के लिए जो मैं लेबल से पक्का नहीं कर पाई',
+    safetyEn: 'Please confirm its use with the doctor or pharmacist.',
+    safetyHi: 'कृपया इसका उपयोग डॉक्टर या केमिस्ट से पक्का करें।',
+  },
+};
+
+/** Common GENERIC salts (not brands) — vocabulary for OCR spelling correction only. */
+const SALT_VOCAB: Record<string, DrugClass> = {
+  amlodipine: 'BP', telmisartan: 'BP', losartan: 'BP', olmesartan: 'BP', valsartan: 'BP',
+  ramipril: 'BP', enalapril: 'BP', lisinopril: 'BP', metoprolol: 'BP', atenolol: 'BP',
+  bisoprolol: 'BP', nebivolol: 'BP', carvedilol: 'BP', cilnidipine: 'BP', nifedipine: 'BP',
+  prazosin: 'BP', clonidine: 'BP', hydrochlorothiazide: 'DIURETIC', chlorthalidone: 'DIURETIC',
+  indapamide: 'DIURETIC', furosemide: 'DIURETIC', torsemide: 'DIURETIC', spironolactone: 'DIURETIC',
+  atorvastatin: 'CHOLESTEROL', rosuvastatin: 'CHOLESTEROL', simvastatin: 'CHOLESTEROL', fenofibrate: 'CHOLESTEROL',
+  metformin: 'DIABETES', glimepiride: 'DIABETES', gliclazide: 'DIABETES', glipizide: 'DIABETES',
+  sitagliptin: 'DIABETES', vildagliptin: 'DIABETES', teneligliptin: 'DIABETES', linagliptin: 'DIABETES',
+  dapagliflozin: 'DIABETES', empagliflozin: 'DIABETES', pioglitazone: 'DIABETES', voglibose: 'DIABETES',
+  pantoprazole: 'ACIDITY', omeprazole: 'ACIDITY', rabeprazole: 'ACIDITY', esomeprazole: 'ACIDITY',
+  ranitidine: 'ACIDITY', famotidine: 'ACIDITY', domperidone: 'NAUSEA', ondansetron: 'NAUSEA',
+  paracetamol: 'PAIN', acetaminophen: 'PAIN', ibuprofen: 'PAIN', diclofenac: 'PAIN', aceclofenac: 'PAIN',
+  ketorolac: 'PAIN', nimesulide: 'PAIN', naproxen: 'PAIN', etoricoxib: 'PAIN', tramadol: 'PAIN',
+  serratiopeptidase: 'PAIN', mefenamic: 'PAIN',
+  tizanidine: 'MUSCLE_RELAXANT', thiocolchicoside: 'MUSCLE_RELAXANT', chlorzoxazone: 'MUSCLE_RELAXANT',
+  methocarbamol: 'MUSCLE_RELAXANT', baclofen: 'MUSCLE_RELAXANT', eperisone: 'MUSCLE_RELAXANT',
+  amoxicillin: 'ANTIBIOTIC', clavulanate: 'ANTIBIOTIC', azithromycin: 'ANTIBIOTIC', ciprofloxacin: 'ANTIBIOTIC',
+  levofloxacin: 'ANTIBIOTIC', ofloxacin: 'ANTIBIOTIC', cefixime: 'ANTIBIOTIC', cefuroxime: 'ANTIBIOTIC',
+  cefpodoxime: 'ANTIBIOTIC', doxycycline: 'ANTIBIOTIC', metronidazole: 'ANTIBIOTIC', nitrofurantoin: 'ANTIBIOTIC',
+  aspirin: 'BLOOD_THINNER', clopidogrel: 'BLOOD_THINNER', ticagrelor: 'BLOOD_THINNER', prasugrel: 'BLOOD_THINNER',
+  warfarin: 'BLOOD_THINNER', acenocoumarol: 'BLOOD_THINNER', apixaban: 'BLOOD_THINNER', rivaroxaban: 'BLOOD_THINNER',
+  dabigatran: 'BLOOD_THINNER',
+  alprazolam: 'SLEEP_ANXIETY', clonazepam: 'SLEEP_ANXIETY', lorazepam: 'SLEEP_ANXIETY', zolpidem: 'SLEEP_ANXIETY',
+  etizolam: 'SLEEP_ANXIETY',
+  cetirizine: 'ALLERGY', levocetirizine: 'ALLERGY', fexofenadine: 'ALLERGY', loratadine: 'ALLERGY',
+  montelukast: 'ASTHMA', salbutamol: 'ASTHMA', theophylline: 'ASTHMA', doxofylline: 'ASTHMA',
+  escitalopram: 'DEPRESSION', sertraline: 'DEPRESSION', fluoxetine: 'DEPRESSION', duloxetine: 'DEPRESSION',
+  amitriptyline: 'DEPRESSION',
+  levothyroxine: 'THYROID', thyroxine: 'THYROID', carbimazole: 'THYROID',
+  cholecalciferol: 'SUPPLEMENT', methylcobalamin: 'SUPPLEMENT', calcium: 'SUPPLEMENT', folic: 'SUPPLEMENT',
+  pyridoxine: 'SUPPLEMENT', ferrous: 'SUPPLEMENT',
+  levetiracetam: 'SEIZURE', phenytoin: 'SEIZURE', valproate: 'SEIZURE', carbamazepine: 'SEIZURE',
+  levodopa: 'PARKINSON', carbidopa: 'PARKINSON', pramipexole: 'PARKINSON', ropinirole: 'PARKINSON',
+  donepezil: 'MEMORY', memantine: 'MEMORY',
+  pregabalin: 'NERVE_PAIN', gabapentin: 'NERVE_PAIN',
+  isosorbide: 'HEART', nitroglycerin: 'HEART', ranolazine: 'HEART', digoxin: 'HEART', amiodarone: 'HEART',
+  ivabradine: 'HEART', trimetazidine: 'HEART',
+  prednisolone: 'STEROID', methylprednisolone: 'STEROID', dexamethasone: 'STEROID', deflazacort: 'STEROID',
+  acyclovir: 'ANTIVIRAL', valacyclovir: 'ANTIVIRAL', fluconazole: 'ANTIFUNGAL', itraconazole: 'ANTIFUNGAL',
+};
+
+/** WHO INN stems → class, for salts not in the vocabulary. Order matters (specific first). */
+const INN_STEMS: Array<[RegExp, DrugClass]> = [
+  [/prazole$/, 'ACIDITY'],
+  [/sartan$/, 'BP'],
+  [/pril(at)?$/, 'BP'],
+  [/dipine$/, 'BP'],
+  [/olol$/, 'BP'],
+  [/thiazide$/, 'DIURETIC'],
+  [/statin$/, 'CHOLESTEROL'],
+  [/fibrate$/, 'CHOLESTEROL'],
+  [/gliptin$/, 'DIABETES'],
+  [/gliflozin$/, 'DIABETES'],
+  [/glitazone$/, 'DIABETES'],
+  [/^gli[cmp]/, 'DIABETES'],
+  [/(fenac|profen|coxib)$/, 'PAIN'],
+  [/(cillin|mycin|floxacin|cycline|penem)$/, 'ANTIBIOTIC'],
+  [/^cef/, 'ANTIBIOTIC'],
+  [/(grel|grelor|xaban|parin|gatran)$/, 'BLOOD_THINNER'],
+  [/(azepam|zolam)$/, 'SLEEP_ANXIETY'],
+  [/(tizine|fenadine|atadine)$/, 'ALLERGY'],
+  [/lukast$/, 'ASTHMA'],
+  [/(oxetine|alopram|traline)$/, 'DEPRESSION'],
+  [/setron$/, 'NAUSEA'],
+  [/(azole|fungin)$/, 'ANTIFUNGAL'],
+  [/vir$/, 'ANTIVIRAL'],
+  [/(sone|solone|olone)$/, 'STEROID'],
+  [/tidine$/, 'ACIDITY'],
+];
+
+const LABEL_STOPWORDS = new Set(
+  (
+    'TABLET TABLETS TAB TABS CAPSULE CAPSULES CAP EACH FILM COATED CONTAINS CONTAIN IP USP BP ' +
+    'MFG MFD EXP BATCH BNO LOT MRP RS INCL TAXES DATE SCHEDULE DRUG PRESCRIPTION WARNING STORE ' +
+    'PROTECT LIGHT MOISTURE BELOW TEMPERATURE DOSAGE DIRECTED PHYSICIAN KEEP OUT REACH CHILDREN ' +
+    'LTD LIMITED PVT PRIVATE LABORATORIES LABS PHARMA PHARMACEUTICALS INDIA MANUFACTURED MARKETED ' +
+    'BY FOR AND THE WITH DISPERSIBLE RELEASE SUSTAINED EXTENDED MODIFIED ORAL USE ONLY COLOUR COLOR ' +
+    'TITANIUM DIOXIDE EXCIPIENTS QS STRIP BLISTER RETAIL SALE NOT VETERINARY REGISTERED TRADE MARK ' +
+    'HEALTHCARE LIFESCIENCES REDDY CIPLA'
+  ).split(/\s+/)
+);
+
+export interface IdentifiedSalt {
+  name: string; // canonical generic name, Title Case
+  strength: string | null; // e.g. "100 mg"
+  drugClass: DrugClass;
+  fromVocabulary: boolean;
+}
+
+export interface DrugIdentification {
+  brandName: string | null;
+  salts: IdentifiedSalt[];
+  dosageForm: string | null;
+  primaryClass: DrugClass;
+  purposeEn: string;
+  purposeHi: string;
+  safetyEn: string;
+  safetyHi: string;
+  /** 0..1 — how sure we are, based on how much of the label was actually read. */
+  confidence: number;
+  /** Plain description of what evidence was used. */
+  evidence: string[];
+  rawText: string;
+}
+
+const titleCase = (s: string) => s.charAt(0).toUpperCase() + s.slice(1).toLowerCase();
+
+/** Fix typical OCR letter/digit confusions inside a token. */
+function repairToken(tok: string): string {
+  const letters = (tok.match(/[A-Z]/g) || []).length;
+  const digits = (tok.match(/\d/g) || []).length;
+  if (letters >= digits) {
+    return tok.replace(/0/g, 'O').replace(/1/g, 'I').replace(/5/g, 'S').replace(/8/g, 'B');
+  }
+  return tok.replace(/[Oo]/g, '0').replace(/[Il|]/g, '1').replace(/S/g, '5');
+}
+
+function tokenize(text: string): string[] {
+  return text
+    .toUpperCase()
+    .replace(/[^A-Z0-9.\-+\s]/g, ' ')
+    .split(/\s+/)
+    .map((t) => t.replace(/^[.\-+]+|[.\-+]+$/g, ''))
+    .filter(Boolean)
+    .map(repairToken);
+}
+
+function bestVocabMatch(word: string): { salt: string; score: number } | null {
+  const w = word.toLowerCase();
+  if (w.length < 5) return null;
+  if (SALT_VOCAB[w]) return { salt: w, score: 1 };
+  let best: { salt: string; score: number } | null = null;
+  for (const salt of Object.keys(SALT_VOCAB)) {
+    if (Math.abs(salt.length - w.length) > 3) continue;
+    const s = levenshteinSimilarity(w, salt);
+    if (!best || s > best.score) best = { salt, score: s };
+  }
+  if (!best) return null;
+  const needed = w.length >= 8 ? 0.78 : 0.84;
+  return best.score >= needed ? best : null;
+}
+
+function classifyByStem(word: string): DrugClass | null {
+  const w = word.toLowerCase();
+  if (w.length < 7 || !/[aeiou]/.test(w)) return null;
+  for (const [re, cls] of INN_STEMS) if (re.test(w)) return cls;
+  return null;
+}
+
+function findStrengthNear(tokens: string[], idx: number): string | null {
+  for (let j = idx + 1; j < Math.min(tokens.length, idx + 6); j++) {
+    const joined = `${tokens[j]}${tokens[j + 1] ?? ''}`;
+    const m = tokens[j].match(/^(\d+(?:\.\d+)?)(MG|MCG|G|ML|IU)$/) || joined.match(/^(\d+(?:\.\d+)?)(MG|MCG|ML|IU)$/);
+    if (m) return `${m[1]} ${m[2].toLowerCase()}`;
+    if (/^\d+(\.\d+)?$/.test(tokens[j]) && /^(MG|MCG|ML|IU)$/.test(tokens[j + 1] ?? '')) {
+      return `${tokens[j]} ${tokens[j + 1].toLowerCase()}`;
+    }
+  }
+  return null;
+}
+
+function detectDosageForm(text: string): string | null {
+  const t = text.toUpperCase();
+  if (/DISPERSIBLE|\bDT\b/.test(t)) return 'Dispersible tablet (dissolve in water)';
+  if (/\bMR\b|MODIFIED RELEASE/.test(t)) return 'Modified-release tablet';
+  if (/\bSR\b|SUSTAINED/.test(t)) return 'Sustained-release tablet (swallow whole)';
+  if (/\bER\b|\bXL\b|EXTENDED/.test(t)) return 'Extended-release tablet (swallow whole)';
+  if (/CAPSULE/.test(t)) return 'Capsule';
+  if (/TABLET/.test(t)) return 'Tablet';
+  return null;
+}
+
+function guessBrand(tokens: string[], saltWords: Set<string>): string | null {
+  for (let i = 0; i < tokens.length; i++) {
+    const t = tokens[i];
+    if (!/^[A-Z][A-Z0-9\-]{3,}$/.test(t)) continue;
+    const base = t.split('-')[0];
+    if (LABEL_STOPWORDS.has(base) || saltWords.has(base) || base.length < 4) continue;
+    if (!/[AEIOU]/.test(base)) continue;
+    const next = tokens[i + 1] ?? '';
+    const suffix = /^(MR|SP|DT|D|P|XL|SR|ER|CR|OD|AM|H|DSR|PLUS|FORTE|\d{2,4})$/.test(next) ? `-${next}` : '';
+    return `${titleCase(t)}${suffix}`;
+  }
+  return null;
+}
+
+/**
+ * Turns raw OCR text (+ optional spoken hint) into a structured identification.
+ */
+export function identifyFromLabel(ocrText: string, spokenHint = ''): DrugIdentification {
+  const tokens = tokenize(ocrText);
+  const evidence: string[] = [];
+  const salts: IdentifiedSalt[] = [];
+  const seen = new Set<string>();
+  const saltWords = new Set<string>();
+
+  for (let i = 0; i < tokens.length; i++) {
+    const candidates = [tokens[i]];
+    if (i < tokens.length - 1) candidates.push(tokens[i] + tokens[i + 1]); // OCR often splits a word
+    for (const cand of candidates) {
+      const letters = cand.replace(/[^A-Z]/g, '');
+      if (letters.length < 5) continue;
+      const vocab = bestVocabMatch(letters);
+      if (vocab && !seen.has(vocab.salt)) {
+        seen.add(vocab.salt);
+        saltWords.add(tokens[i]);
+        salts.push({
+          name: titleCase(vocab.salt),
+          strength: findStrengthNear(tokens, i),
+          drugClass: SALT_VOCAB[vocab.salt],
+          fromVocabulary: true,
+        });
+        break;
+      }
+      const stemClass = classifyByStem(letters);
+      if (stemClass && !seen.has(letters.toLowerCase())) {
+        seen.add(letters.toLowerCase());
+        saltWords.add(tokens[i]);
+        salts.push({
+          name: titleCase(letters),
+          strength: findStrengthNear(tokens, i),
+          drugClass: stemClass,
+          fromVocabulary: false,
+        });
+        break;
+      }
+    }
+  }
+
+  if (salts.length) evidence.push(`Read composition: ${salts.map((s) => `${s.name}${s.strength ? ` ${s.strength}` : ''}`).join(' + ')}`);
+
+  let brandName = guessBrand(tokens, saltWords);
+  if (brandName) evidence.push(`Read brand on strip: ${brandName}`);
+
+  // Reconcile with what the user said (handles mispronunciation via phonetic matching).
+  const hint = spokenHint.trim();
+  if (hint) {
+    const hintWords = hint.toLowerCase().replace(/[^a-z\s-]/g, ' ').split(/\s+/).filter((w) => w.length >= 3);
+    const hintJoined = hintWords.join('');
+
+    // a) Spoken name matches a word printed on the strip → strong confirmation, use printed spelling.
+    let bestPrinted: { tok: string; score: number } | null = null;
+    for (const tok of tokens) {
+      const letters = tok.replace(/[^A-Z]/g, '').toLowerCase();
+      if (letters.length < 4 || LABEL_STOPWORDS.has(tok)) continue;
+      for (const hw of [...hintWords, hintJoined]) {
+        const score = Math.max(levenshteinSimilarity(hw, letters), levenshteinSimilarity(phoneticKey(hw), phoneticKey(letters)));
+        if (!bestPrinted || score > bestPrinted.score) bestPrinted = { tok, score };
+      }
+    }
+    if (bestPrinted && bestPrinted.score >= 0.75) {
+      const isSalt = salts.some((s) => s.name.toUpperCase() === bestPrinted!.tok.replace(/[^A-Z]/g, ''));
+      if (!isSalt) brandName = titleCase(bestPrinted.tok);
+      evidence.push(`Your spoken name matches "${bestPrinted.tok}" printed on the strip`);
+    }
+
+    // b) Strip unreadable → try spoken words against the generic vocabulary.
+    if (!salts.length) {
+      for (const hw of [...hintWords, hintJoined]) {
+        const vocab = bestVocabMatch(hw);
+        if (vocab && !seen.has(vocab.salt)) {
+          seen.add(vocab.salt);
+          salts.push({ name: titleCase(vocab.salt), strength: null, drugClass: SALT_VOCAB[vocab.salt], fromVocabulary: true });
+          evidence.push(`Matched your spoken word to generic salt ${titleCase(vocab.salt)} (label not readable)`);
+        }
+      }
+    }
+
+    if (!brandName && !salts.length) {
+      const spokenName = hint.replace(/\b(this is|yeh|ye|hai|is|the|medicine|tablet|goli|dawa|name)\b/gi, ' ').replace(/\s+/g, ' ').trim();
+      if (spokenName) {
+        brandName = spokenName.split(' ').slice(0, 3).map(titleCase).join(' ');
+        evidence.push('Using the name you said (label could not be read)');
+      }
+    }
+  }
+
+  const classes = Array.from(new Set(salts.map((s) => s.drugClass)));
+  const primaryClass: DrugClass = classes[0] ?? 'UNKNOWN';
+  const purposeEn = classes.length ? classes.map((c) => CLASS_INFO[c].purposeEn).join(' and ') : CLASS_INFO.UNKNOWN.purposeEn;
+  const purposeHi = classes.length ? classes.map((c) => CLASS_INFO[c].purposeHi).join(' और ') : CLASS_INFO.UNKNOWN.purposeHi;
+  const safetyEn = classes.length ? classes.map((c) => CLASS_INFO[c].safetyEn).join(' ') : CLASS_INFO.UNKNOWN.safetyEn;
+  const safetyHi = classes.length ? classes.map((c) => CLASS_INFO[c].safetyHi).join(' ') : CLASS_INFO.UNKNOWN.safetyHi;
+
+  const printedEvidence = salts.some((s) => s.fromVocabulary && ocrText.length > 0) ? 0.45 : salts.length ? 0.3 : 0;
+  const strengthEvidence = salts.some((s) => s.strength) ? 0.2 : 0;
+  const brandEvidence = brandName ? 0.15 : 0;
+  const hintEvidence = evidence.some((e) => e.startsWith('Your spoken name matches')) ? 0.2 : 0;
+  const confidence = Math.min(0.98, printedEvidence + strengthEvidence + brandEvidence + hintEvidence);
+
+  return {
+    brandName,
+    salts,
+    dosageForm: detectDosageForm(ocrText),
+    primaryClass,
+    purposeEn,
+    purposeHi,
+    safetyEn,
+    safetyHi,
+    confidence: Number(confidence.toFixed(2)),
+    evidence,
+    rawText: ocrText,
+  };
+}
+
+/** True when two identifications share at least one active ingredient or the same brand. */
+export function isSameMedicine(
+  a: { brandName?: string | null; saltNames?: string[] },
+  b: { brandName?: string | null; saltNames?: string[] }
+): 'SAME' | 'DIFFERENT' | 'UNKNOWN' {
+  const sa = (a.saltNames || []).map((s) => s.toLowerCase());
+  const sb = (b.saltNames || []).map((s) => s.toLowerCase());
+  if (sa.length && sb.length) {
+    return sa.some((x) => sb.includes(x)) ? 'SAME' : 'DIFFERENT';
+  }
+  if (a.brandName && b.brandName) {
+    const s = levenshteinSimilarity(a.brandName.toLowerCase(), b.brandName.toLowerCase());
+    return s >= 0.75 ? 'SAME' : 'DIFFERENT';
+  }
+  return 'UNKNOWN';
+}
+
+/**
+ * Optional enrichment: NIH RxNav spelling suggestions (free, no key). Silently skipped offline.
+ * Used only for drug-like words that aren't in the local vocabulary.
+ */
+export async function refineUnknownSaltsOnline(id: DrugIdentification): Promise<DrugIdentification> {
+  const unknown = id.salts.filter((s) => !s.fromVocabulary);
+  if (!unknown.length || typeof fetch === 'undefined') return id;
+  try {
+    const updated = await Promise.all(
+      id.salts.map(async (s) => {
+        if (s.fromVocabulary) return s;
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), 2500);
+        try {
+          const r = await fetch(
+            `https://rxnav.nlm.nih.gov/REST/spellingsuggestions.json?name=${encodeURIComponent(s.name)}`,
+            { signal: ctrl.signal }
+          );
+          const j = await r.json();
+          const sug: string | undefined = j?.suggestionGroup?.suggestionList?.suggestion?.[0];
+          if (sug && levenshteinSimilarity(sug.toLowerCase(), s.name.toLowerCase()) >= 0.7) {
+            return { ...s, name: titleCase(sug) };
+          }
+        } catch {
+          /* offline or blocked — keep local result */
+        } finally {
+          clearTimeout(timer);
+        }
+        return s;
+      })
+    );
+    return { ...id, salts: updated };
+  } catch {
+    return id;
+  }
+}
+
+/** Human description used by the nurse voice. */
+export function describeIdentification(id: DrugIdentification, lang: 'en-IN' | 'hi-IN' | 'mr-IN'): string {
+  const name = id.brandName || id.salts[0]?.name || '';
+  const comp = id.salts.map((s) => `${s.name}${s.strength ? ` ${s.strength}` : ''}`).join(' + ');
+  if (lang === 'hi-IN') {
+    if (!id.salts.length && !id.brandName) return '';
+    return `यह ${name} है${comp ? `, जिसमें ${comp} है` : ''}। यह ${id.purposeHi} के लिए है। ${id.safetyHi}`;
+  }
+  if (!id.salts.length && !id.brandName) return '';
+  return `This is ${name}${comp ? `, containing ${comp}` : ''}. It is used for ${id.purposeEn}. ${id.safetyEn}`;
+}

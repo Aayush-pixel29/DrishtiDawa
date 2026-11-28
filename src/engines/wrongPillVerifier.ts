@@ -1,23 +1,27 @@
 import { PrescriptionItem, StripColor } from '../data/prescriptions';
 import { extractVisualSignatureFromCanvas } from './caregiverTeachEngine';
-import { runFastOcrOnCanvas, evaluateFrameQuality } from './visionScanner';
-import { lookupIndianDrugTruth, IndianDrugFact } from '../data/indianDrugKB';
+import { readLabel, sharpnessScore, brightnessScore } from './ocrEngine';
+import {
+  identifyFromLabel,
+  refineUnknownSaltsOnline,
+  isSameMedicine,
+  describeIdentification,
+  DrugIdentification,
+} from './drugIntelligence';
+import { SupportedLanguage } from './voiceEngine';
 
 export interface HeldStripVerificationResult {
   passedClarityCheck: boolean;
   isWrongMedicine: boolean;
   detectedColorLabel: string;
   detectedStripColor: StripColor;
-  detectedDrugFact: IndianDrugFact | null;
+  identification: DrugIdentification | null;
   matchedPrescription: PrescriptionItem | null;
   hsvDistance: number;
   confidence: number;
   verdictSpeech: string;
 }
 
-/**
- * Circular HSV Euclidean distance between two strip visual profiles.
- */
 function computeCircularHsvDistance(
   a: { avgH: number; avgS: number; avgV: number },
   b: { avgH: number; avgS: number; avgV: number }
@@ -30,102 +34,117 @@ function computeCircularHsvDistance(
 }
 
 /**
- * Verifies a live held medicine strip against the scheduled target medicine:
- * 1. Checks frame clarity (blur/dim lighting <70% safety lock).
- * 2. Extracts live color + HSV profile + OCR + Indian Drug Knowledge Base lookup.
- * 3. Detects WRONG MEDICINE if color/HSV signature or OCR/KB drug name conflicts with target!
+ * Generic, Zero-Hardcoded-Pill Strip Verification:
+ *  1. Checks real Laplacian sharpness & brightness on the guide box.
+ *  2. Runs warm Tesseract.js v7 label OCR (with contrast stretch + auto-invert) + generic salt/INN identification.
+ *  3. Compares detected salts/brand + HSV visual signature against the scheduled target medicine.
+ *  4. Detects WRONG MEDICINE if either the printed salts/brand OR the strip color/HSV clearly conflict!
  */
 export async function verifyHeldStripAgainstTarget(
   canvas: HTMLCanvasElement,
   target: PrescriptionItem,
-  allPrescriptions: PrescriptionItem[]
+  allPrescriptions: PrescriptionItem[],
+  lang: SupportedLanguage = 'en-IN'
 ): Promise<HeldStripVerificationResult> {
-  const ctx = canvas.getContext('2d');
-  const quality = evaluateFrameQuality(ctx, canvas.width || 720, canvas.height || 540, false);
+  const w = canvas.width || 1280;
+  const h = canvas.height || 720;
+  const sharp = sharpnessScore(canvas, w, h);
+  const bright = brightnessScore(canvas, w, h);
 
-  if (quality.isBlurry || quality.isDimLighting) {
+  if (bright < 42 || sharp < 18) {
     return {
       passedClarityCheck: false,
       isWrongMedicine: false,
       detectedColorLabel: 'Unclear',
       detectedStripColor: target.stripColor,
-      detectedDrugFact: null,
+      identification: null,
       matchedPrescription: null,
       hsvDistance: 1.0,
-      confidence: 0.56,
+      confidence: 0.52,
       verdictSpeech:
-        'The camera image is too dim or blurry to verify safely. I will never guess your medicine. Please hold the strip steady under the room light and say Check again.',
+        lang === 'hi-IN'
+          ? 'कैमरा थोड़ा धुंधला या अंधेरा है। मैं अंदाज़े से दवा नहीं बताऊँगी। कृपया रोशनी में पत्ता सीधा रखकर दोबारा "चेक" बोलें।'
+          : 'The camera image is too dim or blurry to read the small print safely. I will never guess. Please hold the strip steady under good light and say Check again.',
     };
   }
 
   const [ocrRes, liveVisual] = await Promise.all([
-    runFastOcrOnCanvas(canvas),
+    readLabel(canvas, bright),
     Promise.resolve(extractVisualSignatureFromCanvas(canvas)),
   ]);
 
-  const detectedDrugFact = lookupIndianDrugTruth('', ocrRes.text);
+  let identification = identifyFromLabel(ocrRes.text);
+  identification = await refineUnknownSaltsOnline(identification);
 
-  // Check if OCR/KB identified a DIFFERENT drug from target
-  const ocrMatchesDifferentDrug =
-    detectedDrugFact !== null &&
-    !target.name.toLowerCase().includes(detectedDrugFact.canonicalName.toLowerCase()) &&
-    !detectedDrugFact.canonicalName.toLowerCase().includes(target.name.toLowerCase());
+  const detectedSalts = identification.salts.map((s) => s.name);
+  const targetSalts = target.ocrKeywords.filter((k) => k.length >= 5);
 
-  // Check if live HSV signature or strip color conflicts with target
-  let hsvDistance = 0.15;
+  const labelComparison = isSameMedicine(
+    { brandName: identification.brandName, saltNames: detectedSalts },
+    { brandName: target.name, saltNames: targetSalts }
+  );
+
+  let hsvDistance = 0.18;
   if (target.visualSignature) {
     hsvDistance = computeCircularHsvDistance(liveVisual.visualSignature, target.visualSignature);
   } else if (liveVisual.stripColor !== target.stripColor) {
-    hsvDistance = 0.65;
+    hsvDistance = 0.62;
   }
 
-  const colorConflicts = liveVisual.stripColor !== target.stripColor;
-  const isWrongMedicine = ocrMatchesDifferentDrug || colorConflicts || hsvDistance > 0.45;
+  const isWrongMedicine =
+    labelComparison === 'DIFFERENT' ||
+    (labelComparison === 'UNKNOWN' && (liveVisual.stripColor !== target.stripColor || hsvDistance > 0.45));
 
   if (isWrongMedicine) {
-    const otherMed =
-      (detectedDrugFact
-        ? allPrescriptions.find((p) =>
-            p.name.toLowerCase().includes(detectedDrugFact.canonicalName.toLowerCase())
-          )
-        : null) ||
-      allPrescriptions.find((p) => p.stripColor === liveVisual.stripColor && p.id !== target.id) ||
-      null;
+    const detectedLabel =
+      identification.brandName ||
+      identification.salts[0]?.name ||
+      liveVisual.visualSignature.dominantColorLabel;
 
-    const detectedDesc = detectedDrugFact
-      ? `${detectedDrugFact.canonicalName} (${detectedDrugFact.trueMedicalPurpose})`
-      : otherMed
-      ? `${otherMed.name} ${otherMed.dosage} (${otherMed.stripLabel})`
-      : liveVisual.visualSignature.dominantColorLabel;
+    const otherMed =
+      allPrescriptions.find(
+        (p) =>
+          p.id !== target.id &&
+          (isSameMedicine(
+            { brandName: identification.brandName, saltNames: detectedSalts },
+            { brandName: p.name, saltNames: p.ocrKeywords }
+          ) === 'SAME' ||
+            p.stripColor === liveVisual.stripColor)
+      ) || null;
+
+    const speech =
+      lang === 'hi-IN'
+        ? `रुकिए! यह गोली मत लीजिए। यह आपकी ${target.name} (${target.stripLabel}) नहीं है। यह ${detectedLabel} लग रही है। कृपया इसे रखकर ${target.stripLabel} उठाइए।`
+        : `STOP! Do not take this tablet. This is NOT your scheduled ${target.name} ${target.dosage} (${target.stripLabel}). It looks like ${detectedLabel}. Please put this down and pick up the ${target.stripLabel}.`;
 
     return {
       passedClarityCheck: true,
       isWrongMedicine: true,
       detectedColorLabel: liveVisual.visualSignature.dominantColorLabel,
       detectedStripColor: liveVisual.stripColor,
-      detectedDrugFact,
+      identification,
       matchedPrescription: otherMed,
       hsvDistance,
-      confidence: 0.91,
-      verdictSpeech: `STOP! Do not take this tablet. This is NOT your scheduled ${target.name} ${target.dosage} (${target.stripLabel}). This looks like ${detectedDesc}. Please put this down and pick up the ${target.stripLabel} for ${target.name}.`,
+      confidence: Math.max(0.84, identification.confidence),
+      verdictSpeech: speech,
     };
   }
 
-  const truthNote = detectedDrugFact
-    ? ` It is for ${detectedDrugFact.trueMedicalPurpose}.`
-    : ` It is for ${target.purpose}.`;
+  const truthDesc = describeIdentification(identification, lang);
+  const speech =
+    lang === 'hi-IN'
+      ? `बिल्कुल सही! यह ${target.name} ${target.dosage} (${target.stripLabel}) है। ${truthDesc ? truthDesc + ' ' : ''}${target.doseInstruction || 'पानी के साथ 1 गोली ले सकते हैं।'} लेने के बाद बताइएगा, या कोई तकलीफ़ हो तो तुरंत बोलिएगा।`
+      : `Verified! Yes, this is ${target.name} ${target.dosage} (${target.stripLabel}). ${truthDesc ? truthDesc + ' ' : ''}${target.doseInstruction || 'You can take 1 tablet now with water.'} Tell me after taking it, or if you feel any discomfort.`;
 
   return {
     passedClarityCheck: true,
     isWrongMedicine: false,
     detectedColorLabel: liveVisual.visualSignature.dominantColorLabel,
     detectedStripColor: liveVisual.stripColor,
-    detectedDrugFact,
+    identification,
     matchedPrescription: target,
     hsvDistance,
-    confidence: 0.94,
-    verdictSpeech: `Verified! Yes, this is ${target.name} ${target.dosage}, the ${target.stripLabel.toLowerCase()}.${truthNote} ${
-      target.doseInstruction || 'You can take 1 tablet now with water.'
-    } Tell me after taking it, or if you feel any dizziness or discomfort.`,
+    confidence: Math.max(0.88, identification.confidence),
+    verdictSpeech: speech,
   };
 }

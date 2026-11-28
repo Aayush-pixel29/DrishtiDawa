@@ -1,4 +1,5 @@
 import { DoseSlot } from '../data/prescriptions';
+import { extractConditions } from './medicalVocabulary';
 
 export interface CaregiverProfile {
   caregiverName: string;
@@ -121,6 +122,10 @@ export function parseCaregiverIdentitySpeech(rawTranscript: string): {
 export function parsePatientConditionSpeech(rawTranscript: string): string {
   const clean = cleanSpokenTranscript(rawTranscript);
   if (!clean) return 'Chronic Medication Care';
+  const extracted = extractConditions(clean);
+  if (extracted.en.length > 0) {
+    return extracted.en.join(', ');
+  }
   return clean.charAt(0).toUpperCase() + clean.slice(1);
 }
 
