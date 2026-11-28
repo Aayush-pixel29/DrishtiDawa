@@ -25,6 +25,7 @@ export interface PrescriptionItem {
   status: DoseStatus;
   purpose: string;
   doseInstruction?: string;
+  elderNickname?: string;
   aliases: string[];
   ocrKeywords: string[];
   spokenHintHiEn: string;

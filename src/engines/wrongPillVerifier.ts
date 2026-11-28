@@ -74,7 +74,7 @@ export async function verifyHeldStripAgainstTarget(
     Promise.resolve(extractVisualSignatureFromCanvas(canvas)),
   ]);
 
-  let identification = identifyFromLabel(ocrRes.text);
+  let identification = identifyFromLabel(ocrRes.text, '', ocrRes.trustedWords);
   identification = await refineUnknownSaltsOnline(identification);
 
   const detectedSalts = identification.salts.map((s) => s.name);
@@ -120,10 +120,14 @@ export async function verifyHeldStripAgainstTarget(
             p.stripColor === liveVisual.stripColor)
       ) || null;
 
+    const targetHint = target.elderNickname
+      ? `"${target.elderNickname}" (${target.name} - ${target.stripLabel})`
+      : `${target.name} ${target.dosage} (${target.stripLabel})`;
+
     const speech =
       lang === 'hi-IN'
-        ? `रुकिए! यह गोली मत लीजिए। यह आपकी ${target.name} (${target.stripLabel}) नहीं है। यह ${detectedLabel} लग रही है। कृपया इसे रखकर ${target.stripLabel} उठाइए।`
-        : `STOP! Do not take this tablet. This is NOT your scheduled ${target.name} ${target.dosage} (${target.stripLabel}). It looks like ${detectedLabel}. Please put this down and pick up the ${target.stripLabel}.`;
+        ? `रुकिए! यह गोली मत लीजिए। यह आपकी ${targetHint} नहीं है—यह ${detectedLabel} लग रही है। कृपया सही पत्ता दिखाकर दोबारा "चेक" बोलिए।`
+        : `STOP! Do not take this tablet. This is NOT your scheduled ${targetHint}. It looks like ${detectedLabel}. Please pick up the right strip and say Check again.`;
 
     return {
       passedClarityCheck: true,

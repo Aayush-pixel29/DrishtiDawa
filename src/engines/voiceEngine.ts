@@ -371,9 +371,19 @@ export class VoiceEngine {
 
         const voices = window.speechSynthesis.getVoices?.() || [];
         const targetPrefix = this.language.toLowerCase();
-        const bestVoice =
-          voices.find((v) => v.lang.toLowerCase() === targetPrefix) ||
-          voices.find((v) => v.lang.toLowerCase().startsWith(targetPrefix.split('-')[0]));
+        const langBase = targetPrefix.split('-')[0];
+        const matchingLangVoices = voices.filter(
+          (v) =>
+            v.lang.toLowerCase() === targetPrefix ||
+            v.lang.toLowerCase().startsWith(langBase)
+        );
+        // Prefer a consistent warm female nurse voice across English, Hindi, and Marathi
+        const femaleNurseVoice = matchingLangVoices.find((v) =>
+          /female|heera|kalpana|swara|lekha|veena|samantha|zira|google हिन्दी|google मराठी/i.test(
+            v.name
+          )
+        );
+        const bestVoice = femaleNurseVoice || matchingLangVoices[0];
         if (bestVoice) utterance.voice = bestVoice;
 
         utterance.onend = finish;

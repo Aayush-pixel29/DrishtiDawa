@@ -2,7 +2,7 @@ import { SupportedLanguage } from './voiceEngine';
 
 /**
  * Detects whether the user spoke in Hindi/Hinglish, Marathi, or English so our Home Nurse
- * switches languages automatically mid-conversation!
+ * switches languages automatically mid-conversation.
  */
 export function detectActiveNurseLanguage(
   transcript: string,
@@ -12,7 +12,6 @@ export function detectActiveNurseLanguage(
   const lower = text.toLowerCase();
   if (!text) return currentLang;
 
-  // Explicit Marathi markers
   if (
     /(आहे|घेतली|घ्यायची|मला|तुम्ही|आजोबा|आजी|माझं|नाव)/.test(text) ||
     /\b(maza|mazha|ahe|aahe|ghetli|ghyaychi|duparchi|sakalchi|mala|tumhi|kuthli|konti|barobar|nako|aajoba|aaji)\b/i.test(
@@ -22,29 +21,22 @@ export function detectActiveNurseLanguage(
     return 'mr-IN';
   }
 
-  // Explicit Hindi / Hinglish markers
   if (
     /[\u0900-\u097F]/.test(text) ||
-    /\b(mera|meri|naam|hain|hai|dawa|goli|dada|dadi|nana|nani|papa|mummy|chakkar|dard|haan|nahi|subah|dophar|raat|khana|baad|pehle|unhe|unko|lakwa|bukhar|takleef|hindi)\b/i.test(
+    /\b(mera|meri|naam|hain|hai|dawa|goli|dada|dadi|nana|nani|papa|mummy|chakkar|dard|haan|nahi|subah|dophar|raat|khana|baad|pehle|unhe|unko|lakwa|bukhar|takleef|hindi|dobara|galat|sahi)\b/i.test(
       lower
     )
   ) {
     return 'hi-IN';
   }
 
-  // Explicit English switch request
   if (/\b(speak english|in english|english please)\b/i.test(lower)) {
     return 'en-IN';
   }
 
-  // Default to Hindi/Hinglish friendly if user has been speaking Hindi, else English
   return currentLang;
 }
 
-/**
- * Generates warm, personal Home-Nurse responses in Hindi (hi-IN), Marathi (mr-IN), or English (en-IN).
- * Always remembers the caregiver's name, the elder's relation/name, and their conditions.
- */
 export function nurseSay(
   lang: SupportedLanguage,
   key:
@@ -52,6 +44,8 @@ export function nurseSay(
     | 'ASK_CONDITION'
     | 'ASK_CONTACT'
     | 'ASK_SCAN_STRIP'
+    | 'CONFIRM_PILL'
+    | 'ASK_NICKNAME'
     | 'ASK_TIME'
     | 'ASK_MORE'
     | 'PATIENT_READY'
@@ -66,6 +60,7 @@ export function nurseSay(
     medPurpose?: string;
     medWarning?: string;
     medTime?: string;
+    nickname?: string;
   } = {}
 ): string {
   const cg = vars.caregiverName || 'ji';
@@ -74,66 +69,77 @@ export function nurseSay(
   if (lang === 'hi-IN') {
     switch (key) {
       case 'WELCOME_Q1':
-        return 'नमस्ते! दृष्टि-दवा में आपका स्वागत है। मैं आपकी होम नर्स हूँ। बस बोलिए—आपका नाम क्या है और आप यह दवा किसके लिए सेट कर रहे हैं, जैसे दादाजी या पापा?';
+        return 'नमस्ते! दृष्टि-दवा में स्वागत है। आपका नाम क्या है और आप यह दवा किसके लिए सेट कर रहे हैं?';
       case 'ASK_CONDITION':
-        return `नमस्ते ${cg}! मैं आपके ${pt} की दवा का पूरा ध्यान रखूँगी। बताइए उन्हें कौन-कौन सी बीमारी या तकलीफ़ है—जैसे पैरालिसिस, हार्ट स्ट्रोक, बीपी, शुगर या दर्द?`;
+        return `नमस्ते ${cg}! आपके ${pt} को क्या तकलीफ़ है—जैसे पैरालिसिस, स्ट्रोक, बीपी या शुगर?`;
       case 'ASK_CONTACT':
-        return `ठीक है ${cg}, मैंने ${vars.conditions || 'उनकी बीमारी'} नोट कर ली है। अब अपना फ़ोन नंबर और जीमेल बताइए ताकि दवा छूटने या चक्कर आने पर मैं तुरंत आपको अलर्ट भेज सकूँ।`;
+        return `समझ गई ${cg}। अलर्ट के लिए अपना 10 अंकों का फ़ोन नंबर और जीमेल बताइए।`;
       case 'ASK_SCAN_STRIP':
-        return `धन्यवाद ${cg}! अब कैमरा खुल रहा है। दवा का पत्ता कैमरे के सामने रखिए और उसका नाम बोलिए—भले ही उच्चारण थोड़ा ग़लत हो, मैं खुद पहचानकर बताऊँगी कि यह दवा किस काम आती है।`;
-      case 'ASK_TIME':
+        return `कैमरा खुल गया है। दवा के पत्ते का लिखा हुआ हिस्सा बॉक्स में सीधा रखें—मैं खुद छोटे अक्षर पढ़कर बताऊँगी।`;
+      case 'CONFIRM_PILL':
         return vars.medPurpose
-          ? `मैंने फ़ोटो ले ली है। यह ${vars.medName} (${vars.medSalt}) है, ${vars.medColor}। यह ${vars.medPurpose}। ध्यान दें: ${vars.medWarning} बताइए ${pt} को यह दवा किस समय देनी है, जैसे दोपहर 2 बजे या रात में खाने के बाद?`
-          : `मैंने ${vars.medName} (${vars.medColor}) की फ़ोटो सेव कर ली है। ${pt} को यह दवा किस समय और कैसे देनी है?`;
+          ? `मैंने पत्ता पढ़ा: यह ${vars.medName}${vars.medSalt ? ` (${vars.medSalt})` : ''} है, जो ${vars.medPurpose} के काम आती है। क्या यह सही है? "हाँ" बोलिए, दोबारा स्कैन के लिए "फिर से" बोलिए, या सही नाम बताइए।`
+          : `मुझे ${vars.medColor} पट्टी पर छोटे अक्षर साफ़ नहीं दिखे (${vars.medName})। दोबारा स्कैन करने के लिए "फिर से" बोलिए, या दवा का नाम बोलिए।`;
+      case 'ASK_NICKNAME':
+        return `बढ़िया! ${pt} आसानी से पहचान सकें, इसके लिए इसे क्या आसान नाम या पहचान दें—जैसे "खाने से पहले वाली लाल पट्टी" या "दोपहर बीपी वाली गोली"?`;
+      case 'ASK_TIME':
+        return `ठीक है (${vars.nickname || vars.medName})। ${pt} को यह दवा किस समय लेनी है—जैसे सुबह 9 बजे या दोपहर 2 बजे?`;
       case 'ASK_MORE':
-        return `${vars.medName} को ${vars.medTime} के लिए सेव कर लिया है। क्या एक और दवा जोड़नी है? "हाँ" बोलिए या "शुरू करो" बोलिए।`;
+        return `${vars.medName} (${vars.medTime}) सेव हो गई! एक और दवा जोड़ने के लिए "हाँ" बोलिए, या "शुरू करो" बोलिए।`;
       case 'PATIENT_READY':
-        return `सेटअप पूरा हो गया है ${cg}! अब मैं ${pt} के साथ हूँ। दवा का समय होते ही मैं खुद बोलूँगी और कैमरे से गोली चेक करूँगी।`;
+        return `सेटअप पूरा हो गया ${cg}! अब मैं ${pt} के साथ हूँ। वे कभी भी पत्ता कैमरे में दिखाकर चेक कर सकते हैं।`;
       case 'REMINDER':
-        return `नमस्ते ${pt}! ${vars.medTime} हो गए हैं, आपकी ${vars.medName} (${vars.medColor}) लेने का समय है। कृपया दवा का पत्ता कैमरे के सामने दिखाइए, मैं चेक करके बताती हूँ।`;
+        return `नमस्ते ${pt}! ${vars.medTime} बज गए हैं—आपकी ${vars.nickname ? `"${vars.nickname}" (${vars.medName})` : `${vars.medName} (${vars.medColor})`} लेने का समय है। पत्ता कैमरे के सामने दिखाइए, मैं चेक करती हूँ।`;
     }
   }
 
   if (lang === 'mr-IN') {
     switch (key) {
       case 'WELCOME_Q1':
-        return 'नमस्कार! दृष्टी-दवा मध्ये स्वागत आहे. तुमचं नाव काय आहे आणि तुम्ही हे औषध कोणासाठी सेट करत आहात—आजोबा की बाबा?';
+        return 'नमस्कार! दृष्टी-दवा मध्ये स्वागत आहे. तुमचं नाव काय आणि हे औषध कोणासाठी सेट करत आहात?';
       case 'ASK_CONDITION':
-        return `नमस्कार ${cg}! मी तुमच्या ${pt} ची काळजी घेईन. त्यांना कोणता त्रास आहे—पॅरॅलिसिस, हार्ट स्ट्रोक, बीपी की सांधेदुखी?`;
+        return `नमस्कार ${cg}! तुमच्या ${pt} ना कोणता त्रास आहे—पॅरॅलिसिस, स्ट्रोक की बीपी?`;
       case 'ASK_CONTACT':
-        return `समजलं ${cg}. आता तुमचा फोन नंबर आणि जीमेल सांगा म्हणजे औषध चुकल्यास किंवा चक्कर आल्यास तुम्हाला लगेच अलर्ट येईल.`;
+        return `समजलं ${cg}. अलर्टसाठी तुमचा १० अंकी फोन नंबर आणि जीमेल सांगा.`;
       case 'ASK_SCAN_STRIP':
-        return `धन्यवाद ${cg}! आता कॅमेरा चालू होत आहे. औषधाचं पाकीट कॅमेऱ्यासमोर धरा आणि त्याचं नाव सांगा.`;
+        return `कॅमेरा चालू आहे. औषधाच्या पाकिटाची अक्षरे बॉक्समध्ये सरळ धरा—मी स्वतः वाचून सांगते.`;
+      case 'CONFIRM_PILL':
+        return `मी वाचलं: हे ${vars.medName} आहे (${vars.medPurpose || 'उपचारासाठी'}). हे बरोबर आहे का? "हो" बोला, किंवा पुन्हा स्कॅन करण्यासाठी "पुन्हा" बोला.`;
+      case 'ASK_NICKNAME':
+        return `${pt} ना लक्षात राहण्यासाठी याला काय सोपं नाव द्यायचं—उदा. "जेवणाआधीची लाल पट्टी"?`;
       case 'ASK_TIME':
-        return `मी ${vars.medName} (${vars.medColor}) चा फोटो घेतला आहे. ही गोळी ${vars.medPurpose || 'उपचारासाठी'} आहे. ${pt} ना ही गोळी किती वाजता द्यायची?`;
+        return `ठीक आहे. ${pt} ना ही गोळी किती वाजता द्यायची?`;
       case 'ASK_MORE':
-        return `${vars.medName} ${vars.medTime} साठी सेव्ह झाली आहे. अजून औषध जोडायचं असेल तर "हो" बोला, किंवा "सुरू करा" बोला.`;
+        return `${vars.medName} (${vars.medTime}) सेव्ह झाले! अजून जोडण्यासाठी "हो" बोला, किंवा "सुरू करा" बोला.`;
       case 'PATIENT_READY':
-        return `सेटअप पूर्ण झालं ${cg}! आता मी ${pt} ची काळजी घ्यायला तयार आहे.`;
+        return `सेटअप पूर्ण झालं ${cg}! आता मी ${pt} सोबत आहे.`;
       case 'REMINDER':
-        return `नमस्कार ${pt}! ${vars.medTime} झाले आहेत, तुमची ${vars.medName} (${vars.medColor}) घेण्याची वेळ झाली आहे. कृपया औषधाचं पाकीट कॅमेऱ्यासमोर दाखवा.`;
+        return `नमस्कार ${pt}! ${vars.medTime} झाले आहेत—तुमची ${vars.nickname || vars.medName} (${vars.medColor}) घ्यायची वेळ झाली आहे. पाकीट कॅमेऱ्यासमोर दाखवा.`;
     }
   }
 
-  // Default warm English (en-IN) — crisp & concise so voice turn-taking feels instant
   switch (key) {
     case 'WELCOME_Q1':
       return 'Namaste! Welcome to DrishtiDawa. Tell me your name, and who you are setting this up for?';
     case 'ASK_CONDITION':
       return `Hi ${cg}! What health conditions is your ${pt.toLowerCase()} managing—like paralysis, stroke, BP, or diabetes?`;
     case 'ASK_CONTACT':
-      return `Got it, ${cg}—remembered ${vars.conditions || 'those conditions'}. Please say your 10-digit phone number and Gmail for alerts.`;
+      return `Got it, ${cg}. Please say your 10-digit phone number and Gmail for alerts.`;
     case 'ASK_SCAN_STRIP':
-      return `Camera is open, ${cg}. Hold the medicine strip steady in front of the camera and say its name, or tap Scan Strip.`;
-    case 'ASK_TIME':
+      return `Camera is open. Hold the printed back of the strip steady ~20 cm from the camera—it will read the tiny print automatically.`;
+    case 'CONFIRM_PILL':
       return vars.medPurpose
-        ? `I captured the screenshot and verified this is ${vars.medName} (${vars.medSalt}), ${vars.medColor}. It is for ${vars.medPurpose}. Safety note: ${vars.medWarning} What time should your ${pt.toLowerCase()} take it—like after lunch at 1:30 PM?`
-        : `I captured the photo of ${vars.medName} (${vars.medColor}). What time should your ${pt.toLowerCase()} take it, and what should I tell them?`;
+        ? `I read ${vars.medName}${vars.medSalt ? ` (${vars.medSalt})` : ''}, used for ${vars.medPurpose}. Is this correct? Say "Yes", say "Retry" to scan again, or say the right medicine name.`
+        : `I could not read the tiny print clearly on this ${vars.medColor} strip. Say "Retry" to scan again in better light, or tell me its name.`;
+    case 'ASK_NICKNAME':
+      return `Great! What simple nickname or hint should I tell your ${pt.toLowerCase()} so they recognize it easily—like "before-lunch red strip" or "afternoon blue BP tablet"?`;
+    case 'ASK_TIME':
+      return `Got it (${vars.nickname || vars.medName}). What time should your ${pt.toLowerCase()} take it—like 9 AM or 2 PM?`;
     case 'ASK_MORE':
-      return `Saved ${vars.medName} for ${vars.medTime}. Say "Add another" to scan another medicine, or say "Start" to open your ${pt.toLowerCase()}'s companion screen.`;
+      return `Saved ${vars.medName} for ${vars.medTime}. Say "Add another" for one more pill, or say "Start" for ${pt.toLowerCase()}'s screen.`;
     case 'PATIENT_READY':
-      return `All set, ${cg}! I am now ready to care for your ${pt.toLowerCase()}. At medicine time, I will speak aloud and verify every tablet through the camera.`;
+      return `All set, ${cg}! Your ${pt.toLowerCase()} can hold any strip to the camera anytime to verify it live.`;
     case 'REMINDER':
-      return `Namaste ${pt}! It is ${vars.medTime}, time for your ${vars.medName} (${vars.medColor}). Please hold the medicine strip up to the camera so I can verify it for you.`;
+      return `Namaste ${pt}! It is ${vars.medTime}, time for your ${vars.nickname ? `"${vars.nickname}" (${vars.medName})` : `${vars.medName} (${vars.medColor})`}. Hold the strip up to the camera so I can check it.`;
   }
 }

@@ -374,25 +374,47 @@ function detectDosageForm(text: string): string | null {
   return null;
 }
 
-function guessBrand(tokens: string[], saltWords: Set<string>): string | null {
+function guessBrand(
+  tokens: string[],
+  saltWords: Set<string>,
+  trustedUpper?: Set<string>
+): string | null {
   for (let i = 0; i < tokens.length; i++) {
     const t = tokens[i];
-    if (!/^[A-Z][A-Z0-9\-]{3,}$/.test(t)) continue;
+    if (!/^[A-Z][A-Z0-9\-]{4,}$/.test(t)) continue;
     const base = t.split('-')[0];
-    if (LABEL_STOPWORDS.has(base) || saltWords.has(base) || base.length < 4) continue;
-    if (!/[AEIOU]/.test(base)) continue;
+    if (LABEL_STOPWORDS.has(base) || saltWords.has(base) || base.length < 5) continue;
+    // Require normal vowel-consonant ratio so random OCR noise ("XRTPK", "AEIOU") is rejected
+    const vowels = (base.match(/[AEIOU]/g) || []).length;
+    if (vowels < 2 || vowels > base.length - 2) continue;
+    // If word-confidence list was provided, require this word to have high OCR confidence
+    if (trustedUpper && trustedUpper.size > 0 && !trustedUpper.has(t) && !trustedUpper.has(base)) {
+      continue;
+    }
     const next = tokens[i + 1] ?? '';
-    const suffix = /^(MR|SP|DT|D|P|XL|SR|ER|CR|OD|AM|H|DSR|PLUS|FORTE|\d{2,4})$/.test(next) ? `-${next}` : '';
+    const suffix = /^(MR|SP|DT|D|P|XL|SR|ER|CR|OD|AM|H|DSR|PLUS|FORTE|\d{2,4})$/.test(next)
+      ? `-${next}`
+      : '';
     return `${titleCase(t)}${suffix}`;
   }
   return null;
 }
 
 /**
- * Turns raw OCR text (+ optional spoken hint) into a structured identification.
+ * Turns raw OCR text (+ optional spoken hint + optional high-confidence words) into a structured identification.
  */
-export function identifyFromLabel(ocrText: string, spokenHint = ''): DrugIdentification {
+export function identifyFromLabel(
+  ocrText: string,
+  spokenHint = '',
+  trustedWords?: Array<{ text: string; confidence: number }>
+): DrugIdentification {
   const tokens = tokenize(ocrText);
+  const trustedUpper = new Set<string>(
+    (trustedWords || [])
+      .filter((w) => w.confidence >= 64)
+      .map((w) => repairToken(w.text.toUpperCase().replace(/[^A-Z0-9\-]/g, '')))
+      .filter(Boolean)
+  );
   const evidence: string[] = [];
   const salts: IdentifiedSalt[] = [];
   const seen = new Set<string>();
@@ -433,7 +455,7 @@ export function identifyFromLabel(ocrText: string, spokenHint = ''): DrugIdentif
 
   if (salts.length) evidence.push(`Read composition: ${salts.map((s) => `${s.name}${s.strength ? ` ${s.strength}` : ''}`).join(' + ')}`);
 
-  let brandName = guessBrand(tokens, saltWords);
+  let brandName = guessBrand(tokens, saltWords, trustedUpper);
   if (brandName) evidence.push(`Read brand on strip: ${brandName}`);
 
   // Reconcile with what the user said (handles mispronunciation via phonetic matching).
@@ -525,40 +547,103 @@ export function isSameMedicine(
 }
 
 /**
- * Optional enrichment: NIH RxNav spelling suggestions (free, no key). Silently skipped offline.
- * Used only for drug-like words that aren't in the local vocabulary.
+ * Optional Zero-Key Live Medical Enrichment:
+ *  1. NIH RxNav spelling correction for unknown salts.
+ *  2. OpenFDA public drug-label API (`api.fda.gov`, CORS-enabled, zero API key required)
+ *     to fetch verified clinical indications when a salt/drug wasn't classified locally.
+ *  Silently skipped when offline or rate-limited.
  */
 export async function refineUnknownSaltsOnline(id: DrugIdentification): Promise<DrugIdentification> {
-  const unknown = id.salts.filter((s) => !s.fromVocabulary);
-  if (!unknown.length || typeof fetch === 'undefined') return id;
-  try {
-    const updated = await Promise.all(
-      id.salts.map(async (s) => {
-        if (s.fromVocabulary) return s;
-        const ctrl = new AbortController();
-        const timer = setTimeout(() => ctrl.abort(), 2500);
-        try {
-          const r = await fetch(
-            `https://rxnav.nlm.nih.gov/REST/spellingsuggestions.json?name=${encodeURIComponent(s.name)}`,
-            { signal: ctrl.signal }
-          );
-          const j = await r.json();
-          const sug: string | undefined = j?.suggestionGroup?.suggestionList?.suggestion?.[0];
-          if (sug && levenshteinSimilarity(sug.toLowerCase(), s.name.toLowerCase()) >= 0.7) {
-            return { ...s, name: titleCase(sug) };
+  if (typeof fetch === 'undefined') return id;
+  let result = id;
+
+  // 1. RxNav spelling correction for non-vocab salts
+  const unknown = result.salts.filter((s) => !s.fromVocabulary);
+  if (unknown.length) {
+    try {
+      const updated = await Promise.all(
+        result.salts.map(async (s) => {
+          if (s.fromVocabulary) return s;
+          const ctrl = new AbortController();
+          const timer = setTimeout(() => ctrl.abort(), 2200);
+          try {
+            const r = await fetch(
+              `https://rxnav.nlm.nih.gov/REST/spellingsuggestions.json?name=${encodeURIComponent(s.name)}`,
+              { signal: ctrl.signal }
+            );
+            const j = await r.json();
+            const sug: string | undefined = j?.suggestionGroup?.suggestionList?.suggestion?.[0];
+            if (sug && levenshteinSimilarity(sug.toLowerCase(), s.name.toLowerCase()) >= 0.7) {
+              const lowerSug = sug.toLowerCase();
+              return {
+                ...s,
+                name: titleCase(sug),
+                drugClass: SALT_VOCAB[lowerSug] || s.drugClass,
+                fromVocabulary: Boolean(SALT_VOCAB[lowerSug]),
+              };
+            }
+          } catch {
+            /* offline — keep local */
+          } finally {
+            clearTimeout(timer);
           }
-        } catch {
-          /* offline or blocked — keep local result */
-        } finally {
-          clearTimeout(timer);
-        }
-        return s;
-      })
-    );
-    return { ...id, salts: updated };
-  } catch {
-    return id;
+          return s;
+        })
+      );
+      result = { ...result, salts: updated };
+    } catch {
+      /* ignore */
+    }
   }
+
+  // 2. OpenFDA zero-key live indication lookup if purpose is still UNKNOWN or user gave a brand/salt name
+  const rawQueryTerm = result.salts[0]?.name || result.brandName;
+  const queryTerm =
+    rawQueryTerm?.toLowerCase() === 'paracetamol'
+      ? 'acetaminophen'
+      : rawQueryTerm?.replace(/[^A-Za-z0-9\s-]/g, '').trim();
+  if (queryTerm && result.primaryClass === 'UNKNOWN') {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 2500);
+    try {
+      const enc = encodeURIComponent(queryTerm);
+      const url = `https://api.fda.gov/drug/label.json?search=(openfda.generic_name:"${enc}"+OR+openfda.brand_name:"${enc}")+AND+_exists_:indications_and_usage&limit=1`;
+      const r = await fetch(url, { signal: ctrl.signal });
+      if (r.ok) {
+        const j = await r.json();
+        const item = j?.results?.[0];
+        const genericFromFda: string | undefined = item?.openfda?.generic_name?.[0];
+        const rawIndication: string | undefined =
+          item?.purpose?.[0] || item?.indications_and_usage?.[0];
+        if (rawIndication) {
+          const cleanSentence = rawIndication
+            .replace(/^\d*\s*indications\s*(and\s*usage)?\s*:?\s*/i, '')
+            .replace(/\s+/g, ' ')
+            .split(/(?<=[.!?])\s+/)[0]
+            .slice(0, 160)
+            .trim();
+          if (cleanSentence.length >= 10) {
+            result = {
+              ...result,
+              salts:
+                result.salts.length === 0 && genericFromFda
+                  ? [{ name: titleCase(genericFromFda), strength: null, drugClass: 'UNKNOWN', fromVocabulary: true }]
+                  : result.salts,
+              purposeEn: cleanSentence.toLowerCase(),
+              confidence: Math.max(result.confidence, 0.78),
+              evidence: [...result.evidence, 'Verified live via OpenFDA drug label'],
+            };
+          }
+        }
+      }
+    } catch {
+      /* offline or not in US FDA — keep local result */
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  return result;
 }
 
 /** Human description used by the nurse voice. */
