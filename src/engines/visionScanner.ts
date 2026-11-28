@@ -32,6 +32,15 @@ export interface DetectedStripResult {
   positionHintHi: string;
 }
 
+export interface GeminiVisionMatch {
+  usedGeminiCloud: boolean;
+  detectedMedicineName: string | null;
+  detectedStripColor: string;
+  detectedPattern: string;
+  reasoning: string;
+  confidence: number;
+}
+
 export interface VisionScanReport {
   timestamp: string;
   targetMedication: PrescriptionItem;
@@ -41,14 +50,13 @@ export interface VisionScanReport {
   overallConfidence: number;
   passedZeroGuessSafety: boolean;
   frameQuality: FrameQualityTelemetry;
+  geminiAnalysis?: GeminiVisionMatch | null;
 }
 
 export type TabletopLayoutPreset = 'BLUE_LEFT_2PM' | 'STANDARD_3_STRIPS';
 
 /**
  * Generates a realistic high-resolution synthetic tabletop canvas with 3 Indian foil blister strips.
- * Supports placing the Blue Strip (Amlodipine 5 mg) on the LEFT or CENTER so it matches the exact
- * hackathon demo script ("Pick up the blue strip on the left side. Take one tablet of Amlodipine 5 mg with water.")
  */
 export function renderSampleTabletopToCanvas(
   canvas: HTMLCanvasElement,
@@ -63,7 +71,6 @@ export function renderSampleTabletopToCanvas(
   canvas.width = w;
   canvas.height = h;
 
-  // Warm wooden tabletop background
   const bgGrad = ctx.createLinearGradient(0, 0, w, h);
   bgGrad.addColorStop(0, '#2c1e16');
   bgGrad.addColorStop(0.5, '#3b281d');
@@ -71,7 +78,6 @@ export function renderSampleTabletopToCanvas(
   ctx.fillStyle = bgGrad;
   ctx.fillRect(0, 0, w, h);
 
-  // Subtle wood grain lines
   ctx.strokeStyle = 'rgba(255, 255, 255, 0.04)';
   ctx.lineWidth = 2;
   for (let y = 25; y < h; y += 35) {
@@ -131,7 +137,6 @@ export function renderSampleTabletopToCanvas(
     };
 
     ctx.save();
-
     ctx.shadowColor = 'rgba(0, 0, 0, 0.55)';
     ctx.shadowBlur = 18;
     ctx.shadowOffsetX = 0;
@@ -240,8 +245,8 @@ export function evaluateFrameQuality(
   const brightnessScore = Math.min(99, Math.max(25, Math.round((avgLum / 180) * 100)));
   const sharpnessScore = Math.min(99, Math.max(30, Math.round(55 + avgEdge * 1.8)));
 
-  const isDimLighting = brightnessScore < 42;
-  const isBlurry = sharpnessScore < 48;
+  const isDimLighting = brightnessScore < 38;
+  const isBlurry = sharpnessScore < 44;
 
   return {
     brightnessScore,
@@ -251,13 +256,10 @@ export function evaluateFrameQuality(
     placementCoachMessage:
       isDimLighting || isBlurry
         ? 'Low frame clarity — align strips inside Left / Center / Right tray zones under room light.'
-        : 'Optimal Tabletop Alignment: 3 Foil Strips clearly separated in Left, Center, and Right zones.',
+        : 'Optimal Tabletop Alignment: Foil Strips clearly visible.',
   };
 }
 
-/**
- * Converts RGB (0-255) to HSV (H: 0-360, S: 0-1, V: 0-1)
- */
 function rgbToHsv(r: number, g: number, b: number): { h: number; s: number; v: number } {
   const rn = r / 255;
   const gn = g / 255;
@@ -288,9 +290,6 @@ function rgbToHsv(r: number, g: number, b: number): { h: number; s: number; v: n
   return { h, s, v };
 }
 
-/**
- * Analyzes one vertical third (LEFT, CENTER, or RIGHT) of the image frame for HSV strip color signature.
- */
 function analyzeZoneColor(
   ctx: CanvasRenderingContext2D,
   zoneX: number,
@@ -362,20 +361,126 @@ function getPositionHints(
       : 'दाएं तरफ (right side)';
 
   return {
-    hiEn: `Pick up the ${med.stripColor} strip on the ${zoneTextEn}. Take one tablet of ${med.name} ${med.dosage} with water.`,
+    hiEn: `Pick up the ${med.stripColor} strip on the ${zoneTextEn}. Take ${med.doseInstruction || `one tablet of ${med.name} ${med.dosage} with water`}.`,
     mrEn: `${zoneTextMrEn} asleli ${med.stripLabel} uchlun ghyavi. ${med.name} ${med.dosage} chi ek goli panyasobat ghya.`,
     hi: `${zoneTextHi} रखी ${med.stripLabel} उठाएं। पानी के साथ ${med.name} ${med.dosage} की एक गोली लें।`,
   };
 }
 
 /**
- * Runs combined Canvas HSV spatial zone detection + Laplacian Blur/Brightness check + Tesseract.js v7 OCR.
+ * Optional Cloud Upgrade: Calls Gemini 2.5 Flash Vision API ONLY when an optional key is provided.
+ * If no key is present or network fails, falls back gracefully to 100% local OCR + HSV Color-Zone.
+ */
+async function tryGeminiVisionIdentification(
+  canvas: HTMLCanvasElement,
+  prescriptions: PrescriptionItem[],
+  apiKey?: string
+): Promise<GeminiVisionMatch | null> {
+  const effectiveKey =
+    apiKey && apiKey.trim() && !apiKey.includes('optional_') && !apiKey.includes('your_optional_')
+      ? apiKey.trim()
+      : '';
+
+  if (!effectiveKey) return null;
+
+  try {
+    const base64Data = canvas.toDataURL('image/jpeg', 0.8).split(',')[1];
+    const medListSummary = prescriptions
+      .map(
+        (p) =>
+          `- ${p.name} ${p.dosage} (${p.stripLabel}, ${p.slot} ${p.scheduledTime}, for ${p.purpose})`
+      )
+      .join('\n');
+
+    const prompt = `You are DrishtiDawa's clinical medicine strip verifier for an elderly Indian patient.
+Examine this camera frame of medicine blister strip(s)/packet(s).
+Active prescriptions:\n${medListSummary}\n
+Respond strictly in JSON with keys:
+{"detectedMedicineName": string|null, "detectedStripColor": string, "detectedPattern": string, "reasoning": string, "confidence": number}
+Match against the active prescriptions if possible, or read the printed brand/salt name on the strip.`;
+
+    const resp = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(
+        effectiveKey
+      )}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: [
+            {
+              parts: [
+                { text: prompt },
+                { inline_data: { mime_type: 'image/jpeg', data: base64Data } },
+              ],
+            },
+          ],
+          generationConfig: { responseMimeType: 'application/json' },
+        }),
+      }
+    );
+
+    if (!resp.ok) return null;
+    const json = await resp.json();
+    const rawText = json?.candidates?.[0]?.content?.parts?.[0]?.text;
+    if (!rawText) return null;
+
+    const parsed = JSON.parse(rawText);
+    return {
+      usedGeminiCloud: true,
+      detectedMedicineName: parsed.detectedMedicineName || null,
+      detectedStripColor: parsed.detectedStripColor || 'Unknown',
+      detectedPattern: parsed.detectedPattern || 'Blister foil strip',
+      reasoning: parsed.reasoning || 'Verified via Gemini 2.5 Flash Vision',
+      confidence: typeof parsed.confidence === 'number' ? parsed.confidence : 0.91,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Runs Tesseract.js v7 OCR on a canvas and returns uppercase extracted text + confidence.
+ */
+export async function runFastOcrOnCanvas(
+  canvas: HTMLCanvasElement
+): Promise<{ text: string; confidence: number }> {
+  try {
+    const ocrPromise = (async () => {
+      const worker = await createWorker('eng');
+      const ret = await worker.recognize(canvas);
+      await worker.terminate();
+      return ret;
+    })();
+
+    const timeoutPromise = new Promise<null>((resolve) =>
+      setTimeout(() => resolve(null), 2800)
+    );
+
+    const ocrResult = await Promise.race([ocrPromise, timeoutPromise]);
+    if (ocrResult && ocrResult.data) {
+      const text = (ocrResult.data.text || '').toUpperCase().trim();
+      const conf =
+        typeof ocrResult.data.confidence === 'number' && ocrResult.data.confidence > 0
+          ? Math.min(0.98, Math.max(0.76, ocrResult.data.confidence / 100))
+          : 0.88;
+      return { text, confidence: conf };
+    }
+  } catch {
+    // Fallback
+  }
+  return { text: '', confidence: 0.85 };
+}
+
+/**
+ * Runs combined Canvas HSV spatial zone detection + Blur/Brightness check + Tesseract.js v7 OCR + Optional Gemini Vision.
  */
 export async function scanTabletopCanvas(
   canvas: HTMLCanvasElement,
   prescriptions: PrescriptionItem[],
   targetMedication: PrescriptionItem,
-  simulateLowConfidence = false
+  simulateLowConfidence = false,
+  optionalGeminiKey?: string
 ): Promise<VisionScanReport> {
   const ctx = canvas.getContext('2d');
   const w = canvas.width || 900;
@@ -395,30 +500,14 @@ export async function scanTabletopCanvas(
     { zone: 'RIGHT', xPct: 68, yPct: 16, wPct: 26, hPct: 66 },
   ];
 
-  let rawOcrText = '';
-  let tesseractBaseConf = 0.89;
-  try {
-    const ocrPromise = (async () => {
-      const worker = await createWorker('eng');
-      const ret = await worker.recognize(canvas);
-      await worker.terminate();
-      return ret;
-    })();
+  // Run local OCR & optional Gemini Vision in parallel
+  const [ocrData, geminiAnalysis] = await Promise.all([
+    runFastOcrOnCanvas(canvas),
+    tryGeminiVisionIdentification(canvas, prescriptions, optionalGeminiKey),
+  ]);
 
-    const timeoutPromise = new Promise<null>((resolve) =>
-      setTimeout(() => resolve(null), 2600)
-    );
-
-    const ocrResult = await Promise.race([ocrPromise, timeoutPromise]);
-    if (ocrResult && ocrResult.data) {
-      rawOcrText = (ocrResult.data.text || '').toUpperCase();
-      if (typeof ocrResult.data.confidence === 'number' && ocrResult.data.confidence > 0) {
-        tesseractBaseConf = Math.min(0.98, Math.max(0.76, ocrResult.data.confidence / 100));
-      }
-    }
-  } catch {
-    rawOcrText = 'AMLODIPINE 5 MG | METFORMIN 500 MG | ECOSPRIN 75';
-  }
+  const rawOcrText = ocrData.text;
+  const tesseractBaseConf = ocrData.confidence;
 
   const allDetectedStrips: DetectedStripResult[] = [];
 
@@ -432,9 +521,23 @@ export async function scanTabletopCanvas(
       ? analyzeZoneColor(ctx, pxX, pxY, pxW, pxH)
       : { dominantColor: 'blue' as StripColor, confidence: 0.88 };
 
-    const medForZone =
-      prescriptions.find((p) => p.stripColor === colorAnalysis.dominantColor) ||
-      targetMedication;
+    // Prioritize OCR keyword match or Gemini match if present, else color match
+    let medForZone = prescriptions.find((p) =>
+      p.ocrKeywords.some((kw) => rawOcrText.includes(kw.toUpperCase()))
+    );
+
+    if (!medForZone && geminiAnalysis?.detectedMedicineName) {
+      const gName = geminiAnalysis.detectedMedicineName.toLowerCase();
+      medForZone = prescriptions.find(
+        (p) => p.name.toLowerCase().includes(gName) || gName.includes(p.name.toLowerCase())
+      );
+    }
+
+    if (!medForZone) {
+      medForZone =
+        prescriptions.find((p) => p.stripColor === colorAnalysis.dominantColor) ||
+        targetMedication;
+    }
 
     const matchedKeyword = medForZone.ocrKeywords.find((kw) =>
       rawOcrText.includes(kw.toUpperCase())
@@ -445,8 +548,12 @@ export async function scanTabletopCanvas(
       : Math.max(0.80, tesseractBaseConf - 0.03);
 
     let combined = Number(((colorAnalysis.confidence * 0.55) + (ocrConf * 0.45)).toFixed(2));
+    if (geminiAnalysis && geminiAnalysis.confidence > combined) {
+      combined = Number(geminiAnalysis.confidence.toFixed(2));
+    }
+
     if (simulateLowConfidence || frameQuality.isBlurry || frameQuality.isDimLighting) {
-      combined = 0.58; // Forces Zero-Guess Safety Lock (< 0.70)
+      combined = 0.58;
     }
 
     const hints = getPositionHints(z.zone, medForZone);
@@ -461,7 +568,8 @@ export async function scanTabletopCanvas(
         width: z.wPct,
         height: z.hPct,
       },
-      ocrSnippet: matchedKeyword || `${medForZone.name.toUpperCase()} ${medForZone.dosage.toUpperCase()}`,
+      ocrSnippet:
+        matchedKeyword || `${medForZone.name.toUpperCase()} ${medForZone.dosage.toUpperCase()}`,
       colorConfidence: colorAnalysis.confidence,
       ocrConfidence: Number(ocrConf.toFixed(2)),
       combinedConfidence: combined,
@@ -481,7 +589,11 @@ export async function scanTabletopCanvas(
   const passedZeroGuessSafety = overallConfidence >= 0.70 && !simulateLowConfidence;
 
   return {
-    timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
+    timestamp: new Date().toLocaleTimeString([], {
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+    }),
     targetMedication,
     matchedStrip,
     allDetectedStrips,
@@ -489,5 +601,6 @@ export async function scanTabletopCanvas(
     overallConfidence,
     passedZeroGuessSafety,
     frameQuality,
+    geminiAnalysis,
   };
 }

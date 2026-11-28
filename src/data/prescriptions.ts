@@ -2,6 +2,15 @@ export type StripColor = 'white' | 'blue' | 'red';
 export type DoseSlot = 'Morning' | 'Afternoon' | 'Night';
 export type DoseStatus = 'TAKEN' | 'PENDING' | 'ALERTED';
 
+export interface VisualSignature {
+  dominantColorLabel: string;
+  patternSummary: string;
+  avgH: number;
+  avgS: number;
+  avgV: number;
+  thumbnailDataUrl?: string;
+}
+
 export interface PrescriptionItem {
   id: string;
   name: string;
@@ -12,11 +21,13 @@ export interface PrescriptionItem {
   scheduledTime: string;
   status: DoseStatus;
   purpose: string;
+  doseInstruction?: string;
   aliases: string[];
   ocrKeywords: string[];
   spokenHintHiEn: string;
   spokenHintMrEn: string;
   spokenHintHi: string;
+  visualSignature?: VisualSignature;
 }
 
 export const INITIAL_PRESCRIPTIONS: PrescriptionItem[] = [
@@ -30,6 +41,7 @@ export const INITIAL_PRESCRIPTIONS: PrescriptionItem[] = [
     scheduledTime: '9:00 AM',
     status: 'TAKEN',
     purpose: 'Diabetes / Blood Sugar Control',
+    doseInstruction: '1 tablet after breakfast with water',
     aliases: ['sugar', 'diabetes', 'safed', 'white', 'subah', 'metformin', 'glycomet'],
     ocrKeywords: ['METFORMIN', '500', 'SUGAR', 'GLYCOMET'],
     spokenHintHiEn: 'Subah ki Safed (White) Metformin 500mg sugar ki goli',
@@ -46,6 +58,7 @@ export const INITIAL_PRESCRIPTIONS: PrescriptionItem[] = [
     scheduledTime: '2:00 PM',
     status: 'PENDING',
     purpose: 'Blood Pressure (BP) Control',
+    doseInstruction: '1 tablet after lunch with water',
     aliases: ['bp', 'blood pressure', 'neeli', 'blue', 'dupar', 'dophar', 'tablet', 'goli', 'amlodipine', 'amlong'],
     ocrKeywords: ['AMLODIPINE', '5MG', '5 MG', 'BP', 'AMLONG'],
     spokenHintHiEn: 'Dophar ki Neeli (Blue) Amlodipine 5mg BP ki goli',
@@ -62,6 +75,7 @@ export const INITIAL_PRESCRIPTIONS: PrescriptionItem[] = [
     scheduledTime: '9:00 PM',
     status: 'PENDING',
     purpose: 'Heart / Blood Thinner',
+    doseInstruction: '1 tablet after dinner with water',
     aliases: ['heart', 'blood thinner', 'laal', 'red', 'raat', 'ecosprin', 'aspirin'],
     ocrKeywords: ['ECOSPRIN', '75', 'HEART', 'ASPIRIN'],
     spokenHintHiEn: 'Raat ki Laal (Red) EcoSprin 75mg heart ki goli',
