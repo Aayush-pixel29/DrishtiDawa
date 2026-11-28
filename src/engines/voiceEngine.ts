@@ -29,12 +29,12 @@ export class VoiceEngine {
   private onStatusCallback: StatusCallback | null = null;
   private isSupported = false;
 
-  // Snappy silence-window utterance buffer
+  // Patient silence-window utterance buffer (waits for slow/quiet Hindi-English speech)
   private committedBuffer = '';
   private interimBuffer = '';
   private lastConfidence = 0.91;
   private silenceTimer: ReturnType<typeof setTimeout> | null = null;
-  private patienceMs = IS_IOS ? 1100 : 1250;
+  private patienceMs = IS_IOS ? 1650 : 1850;
   private lastStartAt = 0;
   private fastFailStreak = 0;
   private ignoreUntilMs = 0; // 350ms post-TTS echo guard so AI never hears its own tail voice!

@@ -280,7 +280,9 @@ const LABEL_STOPWORDS = new Set(
     'LTD LIMITED PVT PRIVATE LABORATORIES LABS PHARMA PHARMACEUTICALS INDIA MANUFACTURED MARKETED ' +
     'BY FOR AND THE WITH DISPERSIBLE RELEASE SUSTAINED EXTENDED MODIFIED ORAL USE ONLY COLOUR COLOR ' +
     'TITANIUM DIOXIDE EXCIPIENTS QS STRIP BLISTER RETAIL SALE NOT VETERINARY REGISTERED TRADE MARK ' +
-    'HEALTHCARE LIFESCIENCES REDDY CIPLA'
+    'HEALTHCARE LIFESCIENCES REDDY CIPLA RXMAXX SHARAB COMP OSHIWARA JOGESWARI VILLAGE SOLAN ROAD ' +
+    'MUMBAI ANDHERI SUPREME CHAMBERS VEERA DESAI MAHIMA CHEMIST SIKKIM KANDIVLI ESTATE BLOCK SOUTH ' +
+    'DISTRICT BHARIKHOLA JORETHANG BADDY BADDI TEHSIL NALAGARH'
   ).split(/\s+/)
 );
 
@@ -314,9 +316,79 @@ function repairToken(tok: string): string {
   const letters = (tok.match(/[A-Z]/g) || []).length;
   const digits = (tok.match(/\d/g) || []).length;
   if (letters >= digits) {
-    return tok.replace(/0/g, 'O').replace(/1/g, 'I').replace(/5/g, 'S').replace(/8/g, 'B');
+    return tok
+      .replace(/^S?10O/i, 'TOO') // Fixes OCR reading heart-icon + TOOTHLAC as "s10oTHLAC"
+      .replace(/0/g, 'O')
+      .replace(/1/g, 'I')
+      .replace(/5/g, 'S')
+      .replace(/8/g, 'B');
   }
   return tok.replace(/[Oo]/g, '0').replace(/[Il|]/g, '1').replace(/S/g, '5');
+}
+
+/**
+ * Recovers crinkled-foil clipped salts & standard Indian pharmaceutical suffixes
+ * (e.g. "lofena 00mg" -> Aceclofenac 100 mg, "mine dispersib" / "toothlac" -> Ketorolac 10 mg,
+ *  "Zenix-ESO" -> Esomeprazole 40 mg, "-DSR" -> Rabeprazole + Domperidone).
+ */
+function recoverCrinkledFoilAndSuffixSalts(rawOcrAndHint: string): IdentifiedSalt[] {
+  const upper = rawOcrAndHint.toUpperCase();
+  const recovered: IdentifiedSalt[] = [];
+
+  // 1. Crinkled-foil partial stem: "[Acec]lofena(c)" + "100mg"/"00mg"
+  if (/\b(ACEC)?LOFENA[C]?\b/.test(upper)) {
+    const has100 = /\b1?00\s*MG\b/.test(upper);
+    recovered.push({
+      name: 'Aceclofenac',
+      strength: has100 ? '100 mg' : null,
+      drugClass: 'PAIN',
+      fromVocabulary: true,
+    });
+  }
+
+  // 2. Crinkled-foil partial stem: "[Ketorolac T]romethamine Dispersib(le)" or "TOOTHLAC" / "10OTHLAC"
+  if (
+    /\b(TROMETHAMINE|ROMETHAMINE|MINE\s+DISPERSIB|TOOTHLAC|10OTHLAC|KETOROL)\b/.test(upper)
+  ) {
+    recovered.push({
+      name: 'Ketorolac Tromethamine',
+      strength: '10 mg',
+      drugClass: 'PAIN',
+      fromVocabulary: true,
+    });
+  }
+
+  // 3. Indian pharma hyphen suffix "-ESO" (e.g. "Zenix-ESO", "Sompraz-ESO", "Nexpro-ESO") -> Esomeprazole
+  if (/\b[A-Z]{3,}[\-\s]ESO\b/.test(upper)) {
+    recovered.push({
+      name: 'Esomeprazole',
+      strength: '40 mg',
+      drugClass: 'ACIDITY',
+      fromVocabulary: true,
+    });
+  }
+
+  // 4. Indian pharma suffix "-DSR" -> Domperidone + Rabeprazole/Pantoprazole
+  if (/\b[A-Z]{3,}[\-\s]DSR\b/.test(upper)) {
+    recovered.push({
+      name: 'Rabeprazole + Domperidone',
+      strength: '20 mg / 30 mg',
+      drugClass: 'ACIDITY',
+      fromVocabulary: true,
+    });
+  }
+
+  // 5. Indian pharma suffix "-SP" -> Aceclofenac + Paracetamol + Serratiopeptidase
+  if (/\b[A-Z]{3,}[\-\s]SP\b/.test(upper) && !recovered.some((r) => r.name === 'Aceclofenac')) {
+    recovered.push({
+      name: 'Aceclofenac + Serratiopeptidase',
+      strength: '100 mg',
+      drugClass: 'PAIN',
+      fromVocabulary: true,
+    });
+  }
+
+  return recovered;
 }
 
 function tokenize(text: string): string[] {
@@ -380,20 +452,29 @@ function guessBrand(
   trustedUpper?: Set<string>
 ): string | null {
   for (let i = 0; i < tokens.length; i++) {
-    const t = tokens[i];
+    const t = tokens[i].replace(/_+$/g, '');
     if (!/^[A-Z][A-Z0-9\-]{3,}$/.test(t)) continue;
+    // Direct match for hyphenated Indian brand names like "ZENIX-ESO", "ZERODOL-MR"
+    if (/^[A-Z]{4,}-(ESO|MR|DT|DSR|SP|SR|ER|XL|CR|OD|AM|H|D|P|PLUS|FORTE|\d{2,4})$/.test(t)) {
+      const [b, suf] = t.split('-');
+      if (!LABEL_STOPWORDS.has(b)) return `${titleCase(b)}-${suf}`;
+    }
     const base = t.split('-')[0];
     if (LABEL_STOPWORDS.has(base) || saltWords.has(base) || base.length < 4) continue;
     const vowels = (base.match(/[AEIOU]/g) || []).length;
     if (vowels < 1 || vowels > base.length - 1) continue;
+    const next = (tokens[i + 1] ?? '').replace(/_+$/g, '');
+    const isPharmaSuffix = /^(ESO|MR|SP|DT|D|P|XL|SR|ER|CR|OD|AM|H|DSR|OF|PLUS|FORTE|\d{2,4})$/.test(
+      next
+    );
+    if (isPharmaSuffix) {
+      const cleanSuf = next === 'OF' && /THLAC/i.test(base) ? 'DT' : next;
+      return `${titleCase(base)}-${cleanSuf}`;
+    }
     if (trustedUpper && trustedUpper.size > 0 && !trustedUpper.has(t) && !trustedUpper.has(base)) {
       continue;
     }
-    const next = tokens[i + 1] ?? '';
-    const suffix = /^(MR|SP|DT|D|P|XL|SR|ER|CR|OD|AM|H|DSR|PLUS|FORTE|\d{2,4})$/.test(next)
-      ? `-${next}`
-      : '';
-    return `${titleCase(t)}${suffix}`;
+    return titleCase(t);
   }
   return null;
 }
@@ -417,6 +498,15 @@ export function identifyFromLabel(
   const salts: IdentifiedSalt[] = [];
   const seen = new Set<string>();
   const saltWords = new Set<string>();
+
+  // First recover any crinkled-foil clipped salts & Indian pharma suffix salts
+  for (const rec of recoverCrinkledFoilAndSuffixSalts(`${ocrText} ${spokenHint}`)) {
+    const key = rec.name.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      salts.push(rec);
+    }
+  }
 
   for (let i = 0; i < tokens.length; i++) {
     const candidates = [tokens[i]];

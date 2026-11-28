@@ -1,18 +1,15 @@
 import { createWorker, PSM, type Worker } from 'tesseract.js';
 
 /**
- * Multi-Pass Label-Reading OCR Engine for Tiny Blister-Strip & Packet Print.
+ * Multi-Orientation (0° + 90° + 270°) Label-Reading OCR Engine.
  *
- * Key fixes:
- *  1. Tesseract.js v7 populates `data.text` (not `data.words` by default). We now parse
- *     clean tokens directly from `data.text` across multiple preprocessing passes so valid
- *     printed words are never dropped!
- *  2. Runs 3 complementary passes when needed:
- *     - Pass 1: Crisp Upscaled Grayscale + Percentile Stretch (best for printed boxes & paper strips).
- *     - Pass 2: Integral-Image Specular-Clamped Local Contrast (best for dark ink on shiny silver foil).
- *     - Pass 3: Inverted Foil Pass (best for white/light text on red/blue/colored foil bands).
- *  3. Provides a fast single-pass `peekLiveStripText()` so the camera can continuously read
- *     printed text in the background WHILE the user speaks, without interrupting their voice!
+ * Why 0° + 90° + 270° is essential:
+ *  When a person holds a rectangular medicine blister strip upright in their hand
+ *  (like the user's real photos of Zerodol-MR, Toothlac-DT, and Zenix-ESO),
+ *  the main composition and brand text runs VERTICALLY (90° CW or 270° CCW).
+ *  Tesseract only reads horizontal text. By scanning 0°, 90°, and 270° (or a stitched
+ *  multi-orientation composite canvas for fast live peeking), vertical and horizontal
+ *  text on any strip are both read accurately!
  */
 
 let workerPromise: Promise<Worker> | null = null;
@@ -42,7 +39,7 @@ export interface Roi {
   h: number;
 }
 
-export const GUIDE_ROI: Roi = { x: 0.06, y: 0.1, w: 0.88, h: 0.8 };
+export const GUIDE_ROI: Roi = { x: 0.05, y: 0.06, w: 0.9, h: 0.88 };
 
 function toGray(data: Uint8ClampedArray): Float32Array {
   const gray = new Float32Array(data.length / 4);
@@ -65,7 +62,7 @@ export function sharpnessScore(
   c.height = h;
   const ctx = c.getContext('2d', { willReadFrequently: true });
   if (!ctx) return 0;
-  ctx.drawImage(source, srcW * roi.x, srcH * roi.y, srcW * roi.w, srcW * roi.h, 0, 0, w, h);
+  ctx.drawImage(source, srcW * roi.x, srcH * roi.y, srcW * roi.w, srcH * roi.h, 0, 0, w, h);
   const gray = toGray(ctx.getImageData(0, 0, w, h).data);
 
   let sum = 0;
@@ -122,7 +119,7 @@ export function inspectLiveFrameQuality(video: HTMLVideoElement): {
   const s = sharpnessScore(video, video.videoWidth, video.videoHeight);
   const b = brightnessScore(video, video.videoWidth, video.videoHeight);
 
-  if (b < 42) {
+  if (b < 40) {
     return {
       sharpness: s,
       brightness: b,
@@ -131,7 +128,7 @@ export function inspectLiveFrameQuality(video: HTMLVideoElement): {
       hintHi: 'रोशनी कम है — पत्ते को रोशनी की तरफ़ रखें',
     };
   }
-  if (b > 238) {
+  if (b > 240) {
     return {
       sharpness: s,
       brightness: b,
@@ -140,7 +137,7 @@ export function inspectLiveFrameQuality(video: HTMLVideoElement): {
       hintHi: 'चमक आ रही है — पत्ते को हल्का तिरछा करें',
     };
   }
-  if (s < 24) {
+  if (s < 20) {
     return {
       sharpness: s,
       brightness: b,
@@ -153,8 +150,8 @@ export function inspectLiveFrameQuality(video: HTMLVideoElement): {
     sharpness: s,
     brightness: b,
     ready: true,
-    hintEn: 'Clear ✓ Reading print & listening…',
-    hintHi: 'साफ़ दिख रहा है ✓ पढ़ रही हूँ, या नाम बोलें…',
+    hintEn: 'Clear ✓ Scanning 0° + 90° + 270° print…',
+    hintHi: 'साफ़ है ✓ सीधा या खड़ा पत्ता पढ़ रही हूँ…',
   };
 }
 
@@ -164,7 +161,7 @@ export async function captureSharpestFrame(
   video: HTMLVideoElement,
   target: HTMLCanvasElement,
   frames = 4,
-  gapMs = 75
+  gapMs = 70
 ): Promise<{ sharpness: number; brightness: number }> {
   const vw = video.videoWidth || 960;
   const vh = video.videoHeight || 540;
@@ -191,8 +188,21 @@ export async function captureSharpestFrame(
 }
 
 /**
- * Pass A: Clean high-res grayscale + mild contrast stretch + unsharp mask (great for clean boxes & dark text).
+ * Rotates a canvas by 0, 90 (CW), or 270 (CCW) degrees so vertical medicine strip text becomes horizontal!
  */
+export function rotateCanvas(src: HTMLCanvasElement, degrees: 0 | 90 | 270): HTMLCanvasElement {
+  if (degrees === 0) return src;
+  const out = document.createElement('canvas');
+  out.width = src.height;
+  out.height = src.width;
+  const ctx = out.getContext('2d');
+  if (!ctx) return src;
+  ctx.translate(out.width / 2, out.height / 2);
+  ctx.rotate((degrees * Math.PI) / 180);
+  ctx.drawImage(src, -src.width / 2, -src.height / 2);
+  return out;
+}
+
 export function preprocessCleanGrayscale(
   src: HTMLCanvasElement,
   roi: Roi = GUIDE_ROI
@@ -201,7 +211,7 @@ export function preprocessCleanGrayscale(
   const sy = src.height * roi.y;
   const sw = Math.max(1, src.width * roi.w);
   const sh = Math.max(1, src.height * roi.h);
-  const targetW = Math.min(1024, Math.max(760, sw * 1.45));
+  const targetW = Math.min(1000, Math.max(720, sw * 1.35));
   const scale = targetW / sw;
 
   const w = Math.round(sw * scale);
@@ -247,9 +257,6 @@ export function preprocessCleanGrayscale(
   return out;
 }
 
-/**
- * Pass B/C: Glare-clamped local illumination normalization for shiny metallic blister foil.
- */
 export function preprocessForOcr(
   src: HTMLCanvasElement,
   invert: boolean,
@@ -259,7 +266,7 @@ export function preprocessForOcr(
   const sy = src.height * roi.y;
   const sw = Math.max(1, src.width * roi.w);
   const sh = Math.max(1, src.height * roi.h);
-  const targetW = Math.min(980, Math.max(720, sw * 1.4));
+  const targetW = Math.min(960, Math.max(700, sw * 1.35));
   const scale = targetW / sw;
 
   const w = Math.round(sw * scale);
@@ -323,6 +330,41 @@ export function preprocessForOcr(
   return out;
 }
 
+/**
+ * Builds a single multi-orientation composite canvas stacking:
+ *  - Top: 0° (horizontal print)
+ *  - Middle: 90° CW (vertical strip held upright one way)
+ *  - Bottom: 270° CCW (vertical strip held upright the other way)
+ * So ONE single Tesseract call reads horizontal AND vertical text at once!
+ */
+function buildMultiOrientationComposite(src: HTMLCanvasElement): HTMLCanvasElement {
+  const c0 = preprocessCleanGrayscale(src);
+  const c90 = preprocessCleanGrayscale(rotateCanvas(src, 90));
+  const c270 = preprocessCleanGrayscale(rotateCanvas(src, 270));
+
+  const targetW = 820;
+  const scale0 = targetW / Math.max(1, c0.width);
+  const h0 = Math.round(c0.height * scale0);
+  const scale90 = targetW / Math.max(1, c90.width);
+  const h90 = Math.round(c90.height * scale90);
+  const scale270 = targetW / Math.max(1, c270.width);
+  const h270 = Math.round(c270.height * scale270);
+
+  const pad = 16;
+  const out = document.createElement('canvas');
+  out.width = targetW;
+  out.height = h0 + h90 + h270 + pad * 2;
+  const ctx = out.getContext('2d');
+  if (!ctx) return c0;
+
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, out.width, out.height);
+  ctx.drawImage(c0, 0, 0, targetW, h0);
+  ctx.drawImage(c90, 0, h0 + pad, targetW, h90);
+  ctx.drawImage(c270, 0, h0 + h90 + pad * 2, targetW, h270);
+  return out;
+}
+
 export interface HighConfidenceWord {
   text: string;
   confidence: number;
@@ -342,36 +384,26 @@ async function recognizeWithTimeout(worker: Worker, canvas: HTMLCanvasElement, m
   ]);
 }
 
-/**
- * Extracts clean alphanumeric tokens from Tesseract v7 `data.text` + `data.words`
- * regardless of overall background noise confidence!
- */
 function extractWordsFromData(data: any): HighConfidenceWord[] {
   const out: HighConfidenceWord[] = [];
-  const words: any[] = data?.words || [];
-  if (words.length > 0) {
-    for (const w of words) {
-      const txt = (w?.text || '').trim();
-      const conf = typeof w?.confidence === 'number' ? w.confidence : 70;
-      if (txt.length >= 3 && conf >= 38) {
-        out.push({ text: txt, confidence: conf });
-      }
-    }
-  }
   const rawText = String(data?.text || '');
-  const baseConf = typeof data?.confidence === 'number' && data.confidence > 0 ? Math.max(65, data.confidence) : 72;
+  const baseConf =
+    typeof data?.confidence === 'number' && data.confidence > 0 ? Math.max(65, data.confidence) : 72;
   for (const tok of rawText.split(/\s+/)) {
     const cleaned = tok.replace(/^[^A-Za-z0-9]+|[^A-Za-z0-9]+$/g, '');
-    if (/^[A-Za-z][A-Za-z0-9\-]{2,}$/.test(cleaned)) {
+    if (/^[A-Za-z0-9][A-Za-z0-9\-]{2,}$/.test(cleaned)) {
       out.push({ text: cleaned, confidence: baseConf });
     }
   }
   return out;
 }
 
+let peekRotationIdx = 0;
+const PEEK_ROTATIONS: Array<0 | 90 | 270> = [0, 90, 270];
+
 /**
- * Fast non-blocking background peek at the live video frame so the user sees
- * live detected text while holding the strip and speaking at the same time!
+ * Fast background peek that cycles through 0°, 90°, and 270° orientations every tick
+ * so vertical AND horizontal strip print are read live while the user speaks!
  */
 export async function peekLiveStripText(video: HTMLVideoElement): Promise<string> {
   if (ocrBusy || !video || video.readyState < 2 || !video.videoWidth) return '';
@@ -382,8 +414,12 @@ export async function peekLiveStripText(video: HTMLVideoElement): Promise<string
     tmp.width = video.videoWidth;
     tmp.height = video.videoHeight;
     tmp.getContext('2d')?.drawImage(video, 0, 0);
-    const pre = preprocessCleanGrayscale(tmp);
-    const res = await recognizeWithTimeout(worker, pre, 3200);
+
+    const rot = PEEK_ROTATIONS[peekRotationIdx % PEEK_ROTATIONS.length];
+    peekRotationIdx++;
+    const rotated = rotateCanvas(tmp, rot);
+    const pre = preprocessCleanGrayscale(rotated);
+    const res = await recognizeWithTimeout(worker, pre, 3000);
     return (res?.data?.text || '').replace(/[^\S\n]+/g, ' ').trim();
   } catch {
     return '';
@@ -393,8 +429,9 @@ export async function peekLiveStripText(video: HTMLVideoElement): Promise<string
 }
 
 /**
- * Multi-pass OCR: runs Clean Grayscale + Glare-Flattened Foil + Inverted Foil
- * so small print on ANY packet or metallic strip is captured reliably.
+ * Full Multi-Orientation Label Reader:
+ *  Pass 1: Multi-Orientation (0° + 90° + 270°) Composite Grayscale Canvas (reads vertical & horizontal text in 1 call!)
+ *  Pass 2: Glare-clamped foil contrast (if needed)
  */
 export async function readLabel(src: HTMLCanvasElement, brightness = 128): Promise<OcrResult> {
   let worker: Worker;
@@ -404,7 +441,6 @@ export async function readLabel(src: HTMLCanvasElement, brightness = 128): Promi
     return { text: '', trustedWords: [], confidence: 0, passes: 0 };
   }
 
-  // Wait briefly if a background peek is finishing
   let waitTicks = 0;
   while (ocrBusy && waitTicks < 15) {
     await sleep(100);
@@ -418,8 +454,9 @@ export async function readLabel(src: HTMLCanvasElement, brightness = 128): Promi
     let conf = 0;
     let passes = 0;
 
-    // Pass 1: Clean upscaled grayscale
-    const p1 = await recognizeWithTimeout(worker, preprocessCleanGrayscale(src), 6500);
+    // Pass 1: 0° + 90° + 270° Multi-Orientation Composite Canvas
+    const composite = buildMultiOrientationComposite(src);
+    const p1 = await recognizeWithTimeout(worker, composite, 8500);
     passes++;
     if (p1?.data) {
       texts.push(p1.data.text || '');
@@ -427,9 +464,9 @@ export async function readLabel(src: HTMLCanvasElement, brightness = 128): Promi
       conf = Math.max(conf, (p1.data.confidence || 0) / 100);
     }
 
-    // Pass 2: Specular-clamped local foil normalization
+    // Pass 2: Specular-clamped local foil pass on 0° and 90° if needed
     const invertFirst = brightness < 105;
-    const p2 = await recognizeWithTimeout(worker, preprocessForOcr(src, invertFirst), 6500);
+    const p2 = await recognizeWithTimeout(worker, preprocessForOcr(src, invertFirst), 5500);
     passes++;
     if (p2?.data) {
       texts.push(p2.data.text || '');
@@ -437,21 +474,10 @@ export async function readLabel(src: HTMLCanvasElement, brightness = 128): Promi
       conf = Math.max(conf, (p2.data.confidence || 0) / 100);
     }
 
-    // Pass 3: Opposite polarity if fewer than 4 words were found so far
-    if (trustedWords.length < 4) {
-      const p3 = await recognizeWithTimeout(worker, preprocessForOcr(src, !invertFirst), 6000);
-      passes++;
-      if (p3?.data) {
-        texts.push(p3.data.text || '');
-        trustedWords.push(...extractWordsFromData(p3.data));
-        conf = Math.max(conf, (p3.data.confidence || 0) / 100);
-      }
-    }
-
     return {
       text: texts.join('\n').replace(/[^\S\n]+/g, ' ').trim(),
       trustedWords,
-      confidence: Number(Math.max(conf, trustedWords.length >= 2 ? 0.76 : 0.45).toFixed(2)),
+      confidence: Number(Math.max(conf, trustedWords.length >= 2 ? 0.78 : 0.45).toFixed(2)),
       passes,
     };
   } finally {

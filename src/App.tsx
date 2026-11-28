@@ -455,10 +455,9 @@ export default function App() {
     [grabBestFrame, say]
   );
 
-  // Continuous Simultaneous Background Camera Reader (reads strip text WHILE you speak, without interrupting your mic!)
+  // Continuous Simultaneous Background Camera Reader (cycles 0°, 90°, 270° WHILE you speak, without jumping away or interrupting your mic!)
   useEffect(() => {
     if (stage !== 'SCAN_SHOW_STRIP' || activeTab !== 'SETUP' || !cameraReady) return;
-    let steadyFoundTicks = 0;
     const timer = setInterval(async () => {
       if (isScanningRef.current || !videoRef.current) return;
       const q = inspectLiveFrameQuality(videoRef.current);
@@ -468,29 +467,22 @@ export default function App() {
       if (q.ready) {
         const peekText = await peekLiveStripText(videoRef.current);
         if (peekText) {
-          livePeekTextRef.current = `${livePeekTextRef.current} ${peekText}`.slice(-600).trim();
+          livePeekTextRef.current = `${livePeekTextRef.current} ${peekText}`.slice(-900).trim();
           const quickId = identifyFromLabel(livePeekTextRef.current);
           const foundLabel = quickId.brandName || quickId.salts[0]?.name;
           if (foundLabel) {
+            const saltSummary = quickId.salts
+              .map((s) => `${s.name}${s.strength ? ` ${s.strength}` : ''}`)
+              .join(' + ');
             setLiveOcrPreview(
-              `${foundLabel}${quickId.salts[0]?.strength ? ` ${quickId.salts[0].strength}` : ''}`
+              `${foundLabel}${saltSummary && saltSummary !== foundLabel ? ` (${saltSummary})` : ''} — ${quickId.purposeEn}`
             );
-            steadyFoundTicks++;
-            // Only auto-advance if we actually read a real drug name/salt AND AI isn't currently speaking!
-            if (
-              steadyFoundTicks >= 2 &&
-              voiceStateRef.current !== 'SPEAKING' &&
-              stageRef.current === 'SCAN_SHOW_STRIP'
-            ) {
-              steadyFoundTicks = 0;
-              void runCameraFirstEnrollScan('');
-            }
           }
         }
       }
-    }, 1100);
+    }, 1150);
     return () => clearInterval(timer);
-  }, [stage, activeTab, cameraReady, runCameraFirstEnrollScan]);
+  }, [stage, activeTab, cameraReady]);
 
   const handleRetryEnrollScan = useCallback(async () => {
     setPendingMedDraft(null);
@@ -662,7 +654,8 @@ export default function App() {
   const processUserUtterance = useCallback(
     async (rawText: string, confidence = 0.94) => {
       const text = rawText.trim();
-      if (!text) return;
+      // Ignore tiny 1-2 character noise bursts so setup never rushes ahead prematurely
+      if (text.length < 2) return;
 
       const detectedLang = detectActiveNurseLanguage(text, langRef.current);
       if (detectedLang !== langRef.current) {
@@ -1329,7 +1322,7 @@ export default function App() {
 
         {/* ==================== MAIN SCREEN BODY ==================== */}
         <main className="flex-1 flex flex-col justify-between p-4 overflow-y-auto gap-3">
-          {/* ---------- 0. ANIMATED WELCOME SCREEN ---------- */}
+          {/* ---------- 0. PLAIN WELL-ARRANGED WELCOME SCREEN ---------- */}
           {stage === 'WELCOME' && (
             <AnimatedWelcome
               hasSavedProfile={hasSavedProfile}
@@ -1341,6 +1334,17 @@ export default function App() {
               onOpenExistingCompanion={() => void handleOpenExistingCompanion()}
               onLoadSession={(sess) => void handleLoadSavedSession(sess)}
               onDeleteSession={(id) => void handleDeleteSavedSession(id)}
+              onTestVisionFirst={() => {
+                setActiveTab('SETUP');
+                setStage('SCAN_SHOW_STRIP');
+                void say(
+                  nurseSay(nurseLang, 'ASK_SCAN_STRIP', {
+                    caregiverName: profile.caregiverName || 'friend',
+                    patientRelation: profile.patientRelation || 'Grandfather',
+                  }),
+                  nurseLang
+                );
+              }}
             />
           )}
 
@@ -1557,9 +1561,14 @@ export default function App() {
                     </div>
 
                     {stage === 'SCAN_SHOW_STRIP' && liveOcrPreview && (
-                      <div className="absolute top-3 left-3 px-2.5 py-1 rounded-full bg-emerald-400 text-slate-950 font-black text-[10px] shadow-lg">
-                        Read: {liveOcrPreview}
-                      </div>
+                      <button
+                        type="button"
+                        onClick={() => void runCameraFirstEnrollScan('')}
+                        className="absolute top-3 left-3 max-w-[68%] px-2.5 py-1 rounded-full bg-emerald-400 text-slate-950 font-black text-[10px] shadow-lg truncate"
+                        title="Tap to confirm this detected medicine"
+                      >
+                        ✓ Camera Sees: {liveOcrPreview}
+                      </button>
                     )}
 
                     {stage === 'SCAN_SHOW_STRIP' && !isScanning && (
