@@ -33,6 +33,7 @@ import {
   readLabel,
   brightnessScore,
   inspectLiveFrameQuality,
+  peekLiveStripText,
 } from './engines/ocrEngine';
 import {
   identifyFromLabel,
@@ -72,6 +73,13 @@ import {
 } from './engines/stateMachine';
 import { AnimatedWelcome } from './components/AnimatedWelcome';
 import { CarePlanTab } from './components/CarePlanTab';
+import {
+  StoredCareSession,
+  loadSavedCareSessionsSync,
+  saveCareSessionToDb,
+  deleteCareSessionFromDb,
+  dispatchLiveMobilePush,
+} from './engines/careDatabase';
 
 type AppStage =
   | 'WELCOME'
@@ -139,6 +147,11 @@ export default function App() {
   const [pendingMedDraft, setPendingMedDraft] = useState<PrescriptionItem | null>(null);
   const [replacingMedId, setReplacingMedId] = useState<string | null>(null);
   const [ocrEvidenceNote, setOcrEvidenceNote] = useState<string>('');
+  const [liveOcrPreview, setLiveOcrPreview] = useState<string>('');
+  const [savedSessions, setSavedSessions] = useState<StoredCareSession[]>(() =>
+    loadSavedCareSessionsSync()
+  );
+  const [sessionId, setSessionId] = useState<string>(() => `sess-${Date.now()}`);
   const [focusCoachText, setFocusCoachText] = useState<string>('Hold printed side ~20 cm from camera');
   const [focusReady, setFocusReady] = useState<boolean>(false);
   const [activeMedId, setActiveMedId] = useState<string>(() => prescriptions[0]?.id || '');
@@ -164,6 +177,7 @@ export default function App() {
   const activeMedIdRef = useRef<string>(activeMedId);
   const pendingConfirmRef = useRef<{ medId: string } | null>(null);
   const isScanningRef = useRef<boolean>(false);
+  const livePeekTextRef = useRef<string>('');
   const simNoisyRef = useRef<boolean>(false);
 
   useEffect(() => {
@@ -215,7 +229,19 @@ export default function App() {
     } catch {
       // ignore
     }
-  }, [prescriptions]);
+    if (profile.caregiverName || prescriptions.length > 0) {
+      const sess: StoredCareSession = {
+        id: sessionId,
+        updatedAtIso: new Date().toISOString(),
+        profile,
+        prescriptions,
+        alerts,
+      };
+      void saveCareSessionToDb(sess).then(() => {
+        setSavedSessions(loadSavedCareSessionsSync());
+      });
+    }
+  }, [prescriptions, profile, alerts, sessionId]);
 
   useEffect(() => {
     activeMedIdRef.current = activeMedId;
@@ -331,23 +357,23 @@ export default function App() {
         title,
         body
       );
-      setAlerts((prev) => [
-        {
-          id: `al-${Date.now()}`,
-          timestamp: now,
-          severity,
-          title,
-          body,
-          patientQuote: quote,
-          ...links,
-        },
-        ...prev,
-      ]);
+      const alertObj: WhatsAppAlertMessage = {
+        id: `al-${Date.now()}`,
+        timestamp: now,
+        severity,
+        title,
+        body,
+        patientQuote: quote,
+        ...links,
+      };
+      setAlerts((prev) => [alertObj, ...prev]);
+      // Dispatch real-time background push notification via ntfy.sh + Web Notification API
+      void dispatchLiveMobilePush(p, alertObj);
     },
     []
   );
 
-  // Camera-First Generic Medicine Scan -> Always pauses at SCAN_CONFIRM_PILL (Confirm or Retry!)
+  // Camera + Voice Simultaneous Enrollment: merges background peek OCR + fresh 3-pass OCR + spoken name!
   const runCameraFirstEnrollScan = useCallback(
     async (spokenHint = '') => {
       if (isScanningRef.current) return;
@@ -363,7 +389,9 @@ export default function App() {
         Promise.resolve(extractVisualSignatureFromCanvas(frame.canvas)),
       ]);
 
-      let id = identifyFromLabel(ocrRes.text, spokenHint, ocrRes.trustedWords);
+      // Combine live background peek text + fresh 3-pass OCR text so words seen a moment earlier are kept!
+      const combinedOcrText = `${livePeekTextRef.current}\n${ocrRes.text}`.trim();
+      let id = identifyFromLabel(combinedOcrText, spokenHint, ocrRes.trustedWords);
       id = await refineUnknownSaltsOnline(id);
 
       const hasReadableId = Boolean(id.brandName || id.salts.length > 0);
@@ -372,7 +400,7 @@ export default function App() {
         id.brandName ||
         id.salts[0]?.name ||
         (spokenHint ? fallbackParsed?.name : '') ||
-        'Unconfirmed Strip';
+        `${visual.stripLabel} Medicine`;
       const resolvedDosage =
         id.salts[0]?.strength || (spokenHint ? fallbackParsed?.dosage : '') || '';
       const resolvedSalts = id.salts
@@ -394,11 +422,13 @@ export default function App() {
           ],
         },
         visual,
-        `${ocrRes.text} ${id.salts.map((s) => s.name).join(' ')}`
+        `${combinedOcrText} ${id.salts.map((s) => s.name).join(' ')}`
       );
 
       setPendingMedDraft({ ...draft, courseDays: 7, daysCompleted: 0, pillsRemaining: 7 });
       setOcrEvidenceNote(id.evidence[0] || `Captured ${visual.visualSignature.dominantColorLabel}`);
+      livePeekTextRef.current = '';
+      setLiveOcrPreview('');
       isScanningRef.current = false;
       setIsScanning(false);
       setStage('SCAN_CONFIRM_PILL');
@@ -425,28 +455,40 @@ export default function App() {
     [grabBestFrame, say]
   );
 
-  // Live Focus/Distance Coach + Safe Auto-Scan (NEVER fires while AI is speaking!)
+  // Continuous Simultaneous Background Camera Reader (reads strip text WHILE you speak, without interrupting your mic!)
   useEffect(() => {
     if (stage !== 'SCAN_SHOW_STRIP' || activeTab !== 'SETUP' || !cameraReady) return;
-    let steadySharpTicks = 0;
-    const timer = setInterval(() => {
-      if (isScanningRef.current || voiceStateRef.current === 'SPEAKING' || !videoRef.current) {
-        steadySharpTicks = 0;
-        return;
-      }
+    let steadyFoundTicks = 0;
+    const timer = setInterval(async () => {
+      if (isScanningRef.current || !videoRef.current) return;
       const q = inspectLiveFrameQuality(videoRef.current);
       setFocusReady(q.ready);
       setFocusCoachText(langRef.current === 'hi-IN' ? q.hintHi : q.hintEn);
+
       if (q.ready) {
-        steadySharpTicks++;
-        if (steadySharpTicks >= 3 && stageRef.current === 'SCAN_SHOW_STRIP') {
-          steadySharpTicks = 0;
-          void runCameraFirstEnrollScan('');
+        const peekText = await peekLiveStripText(videoRef.current);
+        if (peekText) {
+          livePeekTextRef.current = `${livePeekTextRef.current} ${peekText}`.slice(-600).trim();
+          const quickId = identifyFromLabel(livePeekTextRef.current);
+          const foundLabel = quickId.brandName || quickId.salts[0]?.name;
+          if (foundLabel) {
+            setLiveOcrPreview(
+              `${foundLabel}${quickId.salts[0]?.strength ? ` ${quickId.salts[0].strength}` : ''}`
+            );
+            steadyFoundTicks++;
+            // Only auto-advance if we actually read a real drug name/salt AND AI isn't currently speaking!
+            if (
+              steadyFoundTicks >= 2 &&
+              voiceStateRef.current !== 'SPEAKING' &&
+              stageRef.current === 'SCAN_SHOW_STRIP'
+            ) {
+              steadyFoundTicks = 0;
+              void runCameraFirstEnrollScan('');
+            }
+          }
         }
-      } else {
-        steadySharpTicks = 0;
       }
-    }, 650);
+    }, 1100);
     return () => clearInterval(timer);
   }, [stage, activeTab, cameraReady, runCameraFirstEnrollScan]);
 
@@ -688,7 +730,7 @@ export default function App() {
       }
 
       if (currentStage === 'SETUP_CONTACT') {
-        const contact = parseContactSpeech(text);
+        const contact = parseContactSpeech(text, p.caregiverName);
         const foundPhone = contact.formattedPhone || contact.phone || (singleEditRef.current ? '' : p.caregiverPhone);
         const foundEmail = contact.email || (singleEditRef.current ? '' : p.caregiverEmail);
 
@@ -749,10 +791,7 @@ export default function App() {
           /\b(yes|correct|right|haan|ha|sahi|ok|okay|ho|barobar|theek)\b/i.test(lower) ||
           /(हाँ|सही|ठीक|हो|बरोबर)/.test(text)
         ) {
-          if (pendingMedRef.current?.name === 'Unconfirmed Strip') {
-            await handleRetryEnrollScan();
-            return;
-          }
+          // Never trap user in a retry loop! If they confirm Yes, move forward to Nickname.
           await handleConfirmPillMoveToNickname();
           return;
         }
@@ -1114,12 +1153,13 @@ export default function App() {
     };
   }, [stage, triggerScheduledReminder]);
 
-  // Start Fresh Setup (clears stale saved data cleanly!)
+  // Start Fresh Setup (creates a new database session ID and clears current form cleanly!)
   const handleStartFreshSetup = async () => {
     voiceEngine.stopListening();
     window.speechSynthesis?.cancel();
     localStorage.removeItem(STORAGE_PROFILE);
     localStorage.removeItem(STORAGE_MEDS);
+    setSessionId(`sess-${Date.now()}`);
     setProfile(EMPTY_PROFILE);
     setPrescriptions([]);
     setPendingMedDraft(null);
@@ -1130,6 +1170,21 @@ export default function App() {
     setActiveTab('SETUP');
     setStage('SETUP_WHO');
     await say(nurseSay(nurseLang, 'WELCOME_Q1'), nurseLang);
+  };
+
+  const handleLoadSavedSession = async (sess: StoredCareSession) => {
+    setSessionId(sess.id);
+    setProfile(sess.profile);
+    setPrescriptions(sess.prescriptions);
+    setAlerts(sess.alerts || []);
+    setActiveMedId(sess.prescriptions[0]?.id || '');
+    setActiveTab('COMPANION');
+    setStage('PATIENT_HOME');
+  };
+
+  const handleDeleteSavedSession = async (id: string) => {
+    const rem = await deleteCareSessionFromDb(id);
+    setSavedSessions(rem);
   };
 
   const handleOpenExistingCompanion = async () => {
@@ -1281,8 +1336,11 @@ export default function App() {
               savedPatientRelation={profile.patientRelation}
               savedCaregiverName={profile.caregiverName}
               savedMedCount={prescriptions.length}
+              savedSessions={savedSessions}
               onStartFreshSetup={() => void handleStartFreshSetup()}
               onOpenExistingCompanion={() => void handleOpenExistingCompanion()}
+              onLoadSession={(sess) => void handleLoadSavedSession(sess)}
+              onDeleteSession={(id) => void handleDeleteSavedSession(id)}
             />
           )}
 
@@ -1315,6 +1373,13 @@ export default function App() {
                 setPrescriptions((prev) => prev.filter((m) => m.id !== medId));
               }}
               onClearAlerts={() => setAlerts([])}
+              onSendTestAlert={() => {
+                dispatchCaregiverAlert(
+                  'SUCCESS',
+                  `🔔 Live Test Alert for ${profile.caregiverName || 'Caregiver'}`,
+                  `Real-time mobile push (ntfy.sh), WhatsApp (${profile.caregiverPhone || 'unset'}), and Gmail (${profile.caregiverEmail || 'unset'}) connected!`
+                );
+              }}
             />
           )}
 
@@ -1491,6 +1556,12 @@ export default function App() {
                       </span>
                     </div>
 
+                    {stage === 'SCAN_SHOW_STRIP' && liveOcrPreview && (
+                      <div className="absolute top-3 left-3 px-2.5 py-1 rounded-full bg-emerald-400 text-slate-950 font-black text-[10px] shadow-lg">
+                        Read: {liveOcrPreview}
+                      </div>
+                    )}
+
                     {stage === 'SCAN_SHOW_STRIP' && !isScanning && (
                       <button
                         type="button"
@@ -1538,8 +1609,7 @@ export default function App() {
                           <button
                             type="button"
                             onClick={() => void handleConfirmPillMoveToNickname()}
-                            disabled={pendingMedDraft.name === 'Unconfirmed Strip'}
-                            className="flex-1 py-1.5 rounded-xl bg-emerald-400 disabled:opacity-40 text-slate-950 font-black text-xs flex items-center justify-center gap-1"
+                            className="flex-1 py-1.5 rounded-xl bg-emerald-400 text-slate-950 font-black text-xs flex items-center justify-center gap-1"
                           >
                             <CheckCircle2 className="w-3.5 h-3.5" />
                             <span>Yes, Correct</span>

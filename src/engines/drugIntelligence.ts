@@ -381,13 +381,11 @@ function guessBrand(
 ): string | null {
   for (let i = 0; i < tokens.length; i++) {
     const t = tokens[i];
-    if (!/^[A-Z][A-Z0-9\-]{4,}$/.test(t)) continue;
+    if (!/^[A-Z][A-Z0-9\-]{3,}$/.test(t)) continue;
     const base = t.split('-')[0];
-    if (LABEL_STOPWORDS.has(base) || saltWords.has(base) || base.length < 5) continue;
-    // Require normal vowel-consonant ratio so random OCR noise ("XRTPK", "AEIOU") is rejected
+    if (LABEL_STOPWORDS.has(base) || saltWords.has(base) || base.length < 4) continue;
     const vowels = (base.match(/[AEIOU]/g) || []).length;
-    if (vowels < 2 || vowels > base.length - 2) continue;
-    // If word-confidence list was provided, require this word to have high OCR confidence
+    if (vowels < 1 || vowels > base.length - 1) continue;
     if (trustedUpper && trustedUpper.size > 0 && !trustedUpper.has(t) && !trustedUpper.has(base)) {
       continue;
     }
@@ -411,7 +409,7 @@ export function identifyFromLabel(
   const tokens = tokenize(ocrText);
   const trustedUpper = new Set<string>(
     (trustedWords || [])
-      .filter((w) => w.confidence >= 64)
+      .filter((w) => w.confidence >= 45)
       .map((w) => repairToken(w.text.toUpperCase().replace(/[^A-Z0-9\-]/g, '')))
       .filter(Boolean)
   );

@@ -16,6 +16,7 @@ import {
 import { PrescriptionItem } from '../data/prescriptions';
 import { CaregiverProfile } from '../engines/voiceSetupParser';
 import { WhatsAppAlertMessage } from '../engines/stateMachine';
+import { getCaregiverPushTopic } from '../engines/careDatabase';
 
 interface CarePlanTabProps {
   profile: CaregiverProfile;
@@ -26,6 +27,7 @@ interface CarePlanTabProps {
   onExtendCourse: (medId: string, extraDays: number) => void;
   onDeleteMedicine: (medId: string) => void;
   onClearAlerts: () => void;
+  onSendTestAlert?: () => void;
 }
 
 export const CarePlanTab: React.FC<CarePlanTabProps> = ({
@@ -37,8 +39,10 @@ export const CarePlanTab: React.FC<CarePlanTabProps> = ({
   onExtendCourse,
   onDeleteMedicine,
   onClearAlerts,
+  onSendTestAlert,
 }) => {
   const [historyFilter, setHistoryFilter] = useState<'3D' | '7D' | '30D'>('7D');
+  const pushTopic = getCaregiverPushTopic(profile.caregiverPhone, profile.caregiverName);
 
   return (
     <div className="flex-1 flex flex-col gap-3.5 overflow-y-auto pb-2">
@@ -100,6 +104,28 @@ export const CarePlanTab: React.FC<CarePlanTabProps> = ({
             <Edit3 className="w-3 h-3 text-amber-400 shrink-0" />
           </span>
         </button>
+
+        {/* Real-Time Mobile Push & Instant Test Button */}
+        <div className="pt-2 border-t border-slate-800/80 flex items-center justify-between gap-2">
+          <a
+            href={`https://ntfy.sh/${pushTopic}`}
+            target="_blank"
+            rel="noreferrer"
+            className="text-[10px] font-mono text-sky-300 hover:underline truncate"
+            title="Open on your phone to receive instant background push alerts"
+          >
+            Live Push: ntfy.sh/{pushTopic} ↗
+          </a>
+          {onSendTestAlert && (
+            <button
+              type="button"
+              onClick={onSendTestAlert}
+              className="px-2.5 py-1 rounded-lg bg-emerald-400 text-slate-950 font-black text-[10px] shrink-0"
+            >
+              Test Live Alert
+            </button>
+          )}
+        </div>
       </div>
 
       {/* 2. Active Medicine Courses (Duration, Continue +5/+10 Days, Re-Scan, Delete) */}

@@ -56,16 +56,28 @@ export const CONDITION_TERMS: ConditionTerm[] = [
   { canonical: 'Cholesterol', canonicalHi: 'कोलेस्ट्रॉल', patterns: [/cholesterol/i, /कोलेस्ट्रॉल/], soundsLike: ['cholesterol'] },
   { canonical: 'Tremors', canonicalHi: 'हाथ कांपना', patterns: [/tremor/i, /shaking\s*hands?/i, /कांप/], soundsLike: ['tremor', 'tremors'] },
   { canonical: 'Tooth pain', canonicalHi: 'दांत दर्द', patterns: [/tooth\s*(pain|ache)/i, /toothache/i, /dant\s*dard/i, /दांत/], soundsLike: ['toothache'] },
+  { canonical: 'Fever / Infection', canonicalHi: 'बुखार / इन्फेक्शन', patterns: [/\bfever\b/i, /\bbukhar\b/i, /infection/i, /बुखार|ताप/], soundsLike: ['fever', 'infection'] },
+  { canonical: 'Body / Muscle pain', canonicalHi: 'बदन और मांसपेशियों का दर्द', patterns: [/muscle\s*pain/i, /body\s*pain/i, /badan\s*dard/i, /\bpain\b/i, /\bdard\b/i, /दर्द|वेदना/], soundsLike: ['muscle'] },
+  { canonical: 'Acidity / Gas', canonicalHi: 'एसिडिटी और गैस', patterns: [/acidity/i, /\bgas\b/i, /stomach\s*burn/i, /pet\s*mein/i, /एसिडिटी|गैस|पेट/], soundsLike: ['acidity', 'gastritis'] },
+  { canonical: 'Weakness / Fatigue', canonicalHi: 'कमज़ोरी और चक्कर', patterns: [/weakness/i, /kamzori/i, /fatigue/i, /कमज़ोरी|कमजोरी|थकान/], soundsLike: ['weakness'] },
+  { canonical: 'Cold / Cough / Allergy', canonicalHi: 'सर्दी-खांसी और एलर्जी', patterns: [/\bcough\b/i, /\bcold\b/i, /allergy/i, /khansi/i, /sardi/i, /खांसी|सर्दी|एलर्जी/], soundsLike: ['allergy'] },
+  { canonical: 'Migraine / Headache', canonicalHi: 'सिरदर्द / माइग्रेन', patterns: [/migraine/i, /headache/i, /sir\s*dard/i, /सिरदर्द|माइग्रेन/], soundsLike: ['migraine', 'headache'] },
 ];
 
 /** Words that must never be "corrected" into a disease. */
 const NEVER_CORRECT = new Set(['please', 'place', 'police', 'plus', 'policy', 'pills', 'pill', 'polish', 'palace', 'parlour', 'paris']);
 
 /**
- * Finds all conditions mentioned, with phonetic rescue for misheard terms,
- * and keeps side information (e.g. "left side paralysis").
+ * Finds all conditions mentioned, strips negated clauses ("heart stroke nahi hai, kamar dard hai"),
+ * rescues phonetically misheard terms, and keeps side information (e.g. "left side paralysis").
  */
-export function extractConditions(text: string): { en: string[]; hi: string[] } {
+export function extractConditions(rawText: string): { en: string[]; hi: string[] } {
+  // Remove clauses that are explicitly negated ("X nahi hai, Y hai" / "not X, he has Y")
+  const clauses = rawText.split(/[,.;]|\b(?:but|par|lekin|aur|and)\b/i);
+  const affirmativeClauses = clauses.filter(
+    (c) => !/\b(nahi|nahin|not|no|dont|doesn't|बिना|नहीं)\b/i.test(c)
+  );
+  const text = (affirmativeClauses.length > 0 ? affirmativeClauses.join(' ') : rawText).trim();
   const lower = text.toLowerCase();
   const found: ConditionTerm[] = [];
 

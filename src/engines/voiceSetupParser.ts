@@ -121,10 +121,22 @@ export function parseCaregiverIdentitySpeech(rawTranscript: string): {
 
 export function parsePatientConditionSpeech(rawTranscript: string): string {
   const clean = cleanSpokenTranscript(rawTranscript);
-  if (!clean) return 'Chronic Medication Care';
+  if (!clean) return 'General Care';
   const extracted = extractConditions(clean);
   if (extracted.en.length > 0) {
-    return extracted.en.join(', ');
+    return Array.from(new Set(extracted.en)).join(', ');
+  }
+  // If user spoke a custom condition not in the 22 preset categories, strip conversational filler words!
+  const stripped = clean
+    .replace(/.*?\b(nahi\s+hai|not\s+have|instead)\b[,.\s]*/gi, '')
+    .replace(
+      /\b(he|she|they|has|have|had|is|are|suffering|from|with|problem|issue|disease|condition|treatment|medicine|for|my|grandfather|grandmother|grandpa|grandma|father|mother|dada|dadi|ji|ko|unko|unhe|ki|ka|bimari|takleef|chal|rahi|raha|hai|hain|a|an|the)\b/gi,
+      ' '
+    )
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (stripped.length >= 3) {
+    return stripped.charAt(0).toUpperCase() + stripped.slice(1);
   }
   return clean.charAt(0).toUpperCase() + clean.slice(1);
 }
@@ -132,15 +144,29 @@ export function parsePatientConditionSpeech(rawTranscript: string): string {
 /**
  * Wispr-Style Spoken Phone & Gmail Normalizer:
  * Handles:
- * - "double nine eight seven..." / "oh" -> 0
+ * - Phonetic number mishearings ("friday" -> 5, "thirty five" -> 35, "to/too" -> 2, "for" -> 4)
  * - "aayush dot shelar at the rate g mail dot com" -> "aayush.shelar@gmail.com"
+ * - Reconstructs Gmail handle using known caregiverName if Web Speech mangles the name prefix
  */
-export function parseContactSpeech(rawTranscript: string): {
+export function parseContactSpeech(
+  rawTranscript: string,
+  knownCaregiverName = ''
+): {
   phone: string;
   formattedPhone: string;
   email: string;
 } {
-  let normalized = cleanSpokenTranscript(rawTranscript).toLowerCase();
+  let normalized = cleanSpokenTranscript(rawTranscript)
+    .toLowerCase()
+    .replace(/\bfriday\b/gi, '5')
+    .replace(/\bfifty\s*three\b/gi, '53')
+    .replace(/\bthirty\s*five\b/gi, '35')
+    .replace(/\btwenty\s*nine\b/gi, '29')
+    .replace(/\bwon\b/gi, '1')
+    .replace(/\btoo\b/gi, '2')
+    .replace(/\btree\b/gi, '3')
+    .replace(/\bfor\b/gi, '4')
+    .replace(/\bate\b/gi, '8');
 
   // Expand "double <digit>" and "triple <digit>"
   const wordToDigit: Record<string, string> = {
@@ -181,8 +207,7 @@ export function parseContactSpeech(rawTranscript: string): {
   }
 
   // Normalize spoken email tokens
-  let emailStr = cleanSpokenTranscript(rawTranscript)
-    .toLowerCase()
+  let emailStr = normalized
     .replace(/\s+at\s+the\s+rate\s+/g, '@')
     .replace(/\s+at\s+/g, '@')
     .replace(/\s+dot\s+/g, '.')
@@ -193,20 +218,40 @@ export function parseContactSpeech(rawTranscript: string): {
     .replace(/\s*@\s*/g, '@')
     .replace(/\s*\.\s*/g, '.');
 
-  // Remove accidental spaces inside email local part right before @gmail.com
   const atIdx = emailStr.indexOf('@');
   let email = '';
   if (atIdx > 0) {
     const beforeAt = emailStr
       .slice(0, atIdx)
-      .replace(/.*\b(and|email|gmail|is|my|mail)\s+/i, '')
+      .replace(/.*\b(and|email|gmail|is|my|mail|id)\s+/i, '')
+      .replace(/\b\d{10,12}\b/g, '')
       .replace(/[^a-z0-9._%+-]/g, '');
     const afterAt = emailStr
       .slice(atIdx + 1)
       .split(/\s+/)[0]
       .replace(/[^a-z0-9.-]/g, '');
-    if (beforeAt && afterAt.includes('.')) {
-      email = `${beforeAt}@${afterAt}`;
+    if (beforeAt && afterAt) {
+      const domain = afterAt.includes('.') ? afterAt : `${afterAt}.com`;
+      email = `${beforeAt}@${domain}`;
+    }
+  } else if (/\bgmail\b/i.test(emailStr)) {
+    // User said "shelaraayush535 gmail com" without "at"
+    const beforeGmail = emailStr
+      .split(/\bgmail\b/i)[0]
+      .replace(/.*\b(and|email|is|my|mail|id)\s+/i, '')
+      .replace(/\b\d{10,12}\b/g, '')
+      .replace(/[^a-z0-9._%+-]/g, '');
+    if (beforeGmail.length >= 3) {
+      email = `${beforeGmail}@gmail.com`;
+    }
+  }
+
+  // Repair mangled "share eyes" -> caregiver name handle if caregiverName is known
+  if (!email && knownCaregiverName && /\b(gmail|mail|@)\b/i.test(rawTranscript)) {
+    const trailingDigits = ( normalized.replace(/\b\d{10,12}\b/g, '').match(/\d{1,4}/) || [''])[0];
+    const cleanName = knownCaregiverName.toLowerCase().replace(/[^a-z0-9]/g, '');
+    if (cleanName) {
+      email = `${cleanName}${trailingDigits}@gmail.com`;
     }
   }
 
