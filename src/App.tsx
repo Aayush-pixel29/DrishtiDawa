@@ -19,10 +19,11 @@ import { INITIAL_PRESCRIPTIONS, PrescriptionItem } from './data/prescriptions';
 import { voiceEngine, VoiceRecognitionEventPayload } from './engines/voiceEngine';
 import { parsePatientUtterance } from './engines/phoneticMatcher';
 import {
-  scanTabletopCanvas,
   runFastOcrOnCanvas,
   renderSampleTabletopToCanvas,
 } from './engines/visionScanner';
+import { verifyHeldStripAgainstTarget } from './engines/wrongPillVerifier';
+import { lookupIndianDrugTruth } from './data/indianDrugKB';
 import {
   parseCaregiverTeachSpeech,
   extractVisualSignatureFromCanvas,
@@ -247,7 +248,7 @@ export default function App() {
     []
   );
 
-  // Verify medicine held in front of Grandpa's camera
+  // Verify medicine held in front of Grandpa's camera (with Strict Wrong-Medicine Detection)
   const verifyMedicineInCamera = useCallback(
     async (spokenOverride?: string) => {
       const meds = prescriptionsRef.current;
@@ -258,28 +259,32 @@ export default function App() {
 
       setIsScanning(true);
       setStatusBannerTone('VERIFY');
-      const report = await scanTabletopCanvas(canvas, meds, target, false, geminiKey);
+      const verdict = await verifyHeldStripAgainstTarget(canvas, target, meds);
       setIsScanning(false);
+      setLastConfidence(verdict.confidence);
 
-      if (!report.passedZeroGuessSafety) {
+      if (!verdict.passedClarityCheck) {
         setStatusBannerTone('ALERT');
-        await say(
-          'I cannot see the strip clearly because of low light or blur. Please hold it steady in the light, or say Yes or No clearly.'
-        );
+        await say(verdict.verdictSpeech);
         return;
       }
 
-      const matched = report.matchedStrip?.prescription || target;
-      setActiveMedId(matched.id);
+      if (verdict.isWrongMedicine) {
+        setStatusBannerTone('ALERT');
+        voiceEngine.playChime(true);
+        dispatchCaregiverAlert(
+          'WARNING',
+          `🛑 Wrong Pill Prevented!`,
+          `${profileRef.current.patientRelation} held up ${verdict.detectedColorLabel} instead of scheduled ${target.name} ${target.dosage} (${target.stripLabel}). DrishtiDawa stopped them.`
+        );
+        await say(verdict.verdictSpeech);
+        return;
+      }
+
       setStatusBannerTone('SUCCESS');
-
-      const verifySpeech = `Verified! Yes, this is ${matched.name} ${matched.dosage}, the ${matched.stripLabel.toLowerCase()}. ${
-        matched.doseInstruction || 'You can take 1 tablet now with water.'
-      } Tell me after taking it, or if you feel any dizziness or discomfort.`;
-
-      await say(spokenOverride || verifySpeech);
+      await say(spokenOverride || verdict.verdictSpeech);
     },
-    [captureFrameToCanvas, geminiKey, say]
+    [captureFrameToCanvas, dispatchCaregiverAlert, say]
   );
 
   // Trigger a scheduled reminder in Patient Mode (e.g., 2:00 PM dose time)
@@ -333,8 +338,10 @@ export default function App() {
         setProfile((prev) => ({ ...prev, patientCondition: condition }));
         setStage('SETUP_CONTACT');
         setLiveCaption('');
+        // Extra 3.2s patience window so user isn't cut off while dictating phone number + Gmail
+        voiceEngine.setPatienceMs(3200);
         await say(
-          `Understood. Now please tell me your phone number and Gmail address so I can send alerts to you if your ${p.patientRelation.toLowerCase()} misses a dose or feels unwell.`
+          `Understood. Take your time—please tell me your phone number and Gmail address so I can send alerts if your ${p.patientRelation.toLowerCase()} misses a dose or feels unwell.`
         );
         return;
       }
@@ -342,20 +349,21 @@ export default function App() {
       // ---------- STAGE 3: PHONE NUMBER & GMAIL ----------
       if (currentStage === 'SETUP_CONTACT') {
         const contact = parseContactSpeech(text);
+        voiceEngine.setPatienceMs(2400);
         setProfile((prev) => ({
           ...prev,
-          caregiverPhone: contact.phone || prev.caregiverPhone || '919876543210',
+          caregiverPhone: contact.formattedPhone || contact.phone || prev.caregiverPhone || '+91 98765 43210',
           caregiverEmail: contact.email || prev.caregiverEmail || 'caregiver@gmail.com',
         }));
         setStage('SCAN_SHOW_STRIP');
         setLiveCaption('');
         await say(
-          `Thank you, ${p.caregiverName || 'friend'}. Opening the camera now. Hold the medicine strip in front of the camera and tell me its name—for example, Zerodol-MR or Aceclofenac 100 mg.`
+          `Saved your contact details, ${p.caregiverName || 'friend'}. Opening the camera now. Hold the medicine strip steady in front of the camera and tell me its name—even if you are not sure what it is for, I will check and tell you.`
         );
         return;
       }
 
-      // ---------- STAGE 4: AUTO-CAPTURE STRIP PHOTO + NAME ----------
+      // ---------- STAGE 4: SCREENSHOT-FIRST CAPTURE + DRUG TRUTH VERIFICATION ----------
       if (currentStage === 'SCAN_SHOW_STRIP') {
         const canvas = captureFrameToCanvas();
         if (!canvas) return;
@@ -365,14 +373,25 @@ export default function App() {
           Promise.resolve(extractVisualSignatureFromCanvas(canvas)),
         ]);
         const parsedMed = parseCaregiverTeachSpeech(text);
-        const draft = buildTaughtPrescriptionItem(parsedMed, visual, ocrRes.text);
+        const drugTruth = lookupIndianDrugTruth(text, ocrRes.text);
+        const enrichedParsed = drugTruth
+          ? {
+              ...parsedMed,
+              name: drugTruth.canonicalName,
+              dosage: drugTruth.typicalDosage,
+              purpose: drugTruth.trueMedicalPurpose,
+              aliases: Array.from(new Set([...parsedMed.aliases, ...drugTruth.spokenAliases])),
+            }
+          : parsedMed;
+        const draft = buildTaughtPrescriptionItem(enrichedParsed, visual, ocrRes.text);
         setPendingMedDraft(draft);
         setIsScanning(false);
         setStage('SCAN_ASK_TIME');
         setLiveCaption('');
-        await say(
-          `Got it! I captured the photo of ${draft.name} ${draft.dosage}, ${draft.visualSignature?.dominantColorLabel || draft.stripLabel}. What time should your ${p.patientRelation.toLowerCase()} take it, and what instruction should I speak—like after lunch at 1:30 PM?`
-        );
+        const truthSpeech = drugTruth
+          ? `I captured the screenshot and verified this is ${drugTruth.canonicalName} (${drugTruth.genericSalt}), ${visual.visualSignature.dominantColorLabel}. It is used for ${drugTruth.trueMedicalPurpose}. Note: ${drugTruth.safetyWarning} Now tell me what time your ${p.patientRelation.toLowerCase()} should take it—for example, after lunch at 1:30 PM?`
+          : `I captured the photo of ${draft.name} ${draft.dosage}, ${draft.visualSignature?.dominantColorLabel || draft.stripLabel}. What time should your ${p.patientRelation.toLowerCase()} take it, and what instruction should I speak—like after lunch at 1:30 PM?`;
+        await say(truthSpeech);
         return;
       }
 

@@ -17,8 +17,33 @@ export interface ParsedMedicineSchedule {
 }
 
 /**
- * Automatically detects whether the speaker is using Hindi/Marathi Devanagari or Hinglish/English
- * without needing any manual language buttons in the UI.
+ * Wispr-Style Local Transcript Cleaner:
+ * - Strips spoken fillers ("um", "uh", "actually", "matlab", "wait")
+ * - Handles self-repairs ("no actually ...", "sorry I meant ...") by keeping the corrected trailing clause
+ * - Collapses repeated stuttered words ("my my father" -> "my father")
+ */
+export function cleanSpokenTranscript(raw: string): string {
+  let text = raw.trim();
+  if (!text) return '';
+
+  // Self-repair: if speaker says "no actually ..." or "sorry I meant ...", keep the corrected part
+  const repairMatch = text.match(/(?:no\s+actually|sorry\s+i\s+meant|nahi\s+matlab|i\s+mean)\s+(.+)/i);
+  if (repairMatch && repairMatch[1] && repairMatch[1].trim().length >= 3) {
+    text = repairMatch[1].trim();
+  }
+
+  // Remove filler words
+  text = text
+    .replace(/\b(um+|uh+|err+|hmm+|matlab|basically|like\s+that)\b/gi, ' ')
+    .replace(/\b(\w+)\s+\1\b/gi, '$1')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  return text;
+}
+
+/**
+ * Automatically detects whether the speaker is using Hindi/Marathi Devanagari or Hinglish/English.
  */
 export function detectSpokenLanguage(text: string): 'hi-IN' | 'mr-IN' | 'en-IN' {
   const hasDevanagari = /[\u0900-\u097F]/.test(text);
@@ -36,18 +61,14 @@ export function detectSpokenLanguage(text: string): 'hi-IN' | 'mr-IN' | 'en-IN' 
   return 'en-IN';
 }
 
-/**
- * Parses Q1: "I am Aayush, setting this up for my grandfather" / "My name is Priya, granddaughter, for my grandmother"
- */
-export function parseCaregiverIdentitySpeech(transcript: string): {
+export function parseCaregiverIdentitySpeech(rawTranscript: string): {
   caregiverName: string;
   caregiverRelation: string;
   patientRelation: string;
 } {
-  const clean = transcript.trim();
+  const clean = cleanSpokenTranscript(rawTranscript);
   const lower = clean.toLowerCase();
 
-  // Extract name
   let caregiverName = 'Caregiver';
   const nameMatch = clean.match(
     /(?:i am|i'm|my name is|mera naam|main|this is)\s+([A-Za-z\u0900-\u097F]+)/i
@@ -64,7 +85,6 @@ export function parseCaregiverIdentitySpeech(transcript: string): {
     }
   }
 
-  // Extract patient relation
   let patientRelation = 'Grandfather';
   if (/\b(grandmother|grandma|dadi|nani|aaji)\b/i.test(lower)) {
     patientRelation = 'Grandmother';
@@ -76,7 +96,6 @@ export function parseCaregiverIdentitySpeech(transcript: string): {
     patientRelation = 'Father';
   }
 
-  // Extract caregiver relation
   let caregiverRelation = 'Family Member';
   if (/\b(granddaughter|poti)\b/i.test(lower)) {
     caregiverRelation = 'Granddaughter';
@@ -99,67 +118,103 @@ export function parseCaregiverIdentitySpeech(transcript: string): {
   return { caregiverName, caregiverRelation, patientRelation };
 }
 
-/**
- * Parses Q2: "He had a heart stroke and paralysis, high BP"
- */
-export function parsePatientConditionSpeech(transcript: string): string {
-  const clean = transcript.trim();
+export function parsePatientConditionSpeech(rawTranscript: string): string {
+  const clean = cleanSpokenTranscript(rawTranscript);
   if (!clean) return 'Chronic Medication Care';
   return clean.charAt(0).toUpperCase() + clean.slice(1);
 }
 
 /**
- * Parses Q3: Spoken phone number & Gmail
- * Handles: "919876543210 and aayush at the rate gmail dot com"
+ * Wispr-Style Spoken Phone & Gmail Normalizer:
+ * Handles:
+ * - "double nine eight seven..." / "oh" -> 0
+ * - "aayush dot shelar at the rate g mail dot com" -> "aayush.shelar@gmail.com"
  */
-export function parseContactSpeech(transcript: string): {
+export function parseContactSpeech(rawTranscript: string): {
   phone: string;
+  formattedPhone: string;
   email: string;
 } {
-  let normalized = transcript
+  let normalized = cleanSpokenTranscript(rawTranscript).toLowerCase();
+
+  // Expand "double <digit>" and "triple <digit>"
+  const wordToDigit: Record<string, string> = {
+    zero: '0',
+    oh: '0',
+    one: '1',
+    two: '2',
+    three: '3',
+    four: '4',
+    five: '5',
+    six: '6',
+    seven: '7',
+    eight: '8',
+    nine: '9',
+  };
+
+  normalized = normalized.replace(
+    /\b(double|triple)\s+(\d|zero|oh|one|two|three|four|five|six|seven|eight|nine)\b/gi,
+    (_, mult, d) => {
+      const digit = wordToDigit[d.toLowerCase()] ?? d;
+      return mult.toLowerCase() === 'triple' ? digit.repeat(3) : digit.repeat(2);
+    }
+  );
+
+  // Replace standalone digit words
+  Object.entries(wordToDigit).forEach(([w, d]) => {
+    normalized = normalized.replace(new RegExp(`\\b${w}\\b`, 'gi'), d);
+  });
+
+  // Extract phone digits (10-12 digits)
+  const digitsOnly = normalized.replace(/[^\d]/g, '');
+  let phone = '';
+  let formattedPhone = '';
+  if (digitsOnly.length >= 10) {
+    phone = digitsOnly.length === 10 ? `91${digitsOnly}` : digitsOnly.slice(0, 12);
+    const local10 = phone.slice(-10);
+    formattedPhone = `+91 ${local10.slice(0, 5)} ${local10.slice(5)}`;
+  }
+
+  // Normalize spoken email tokens
+  let emailStr = cleanSpokenTranscript(rawTranscript)
     .toLowerCase()
     .replace(/\s+at\s+the\s+rate\s+/g, '@')
     .replace(/\s+at\s+/g, '@')
     .replace(/\s+dot\s+/g, '.')
+    .replace(/\s+underscore\s+/g, '_')
+    .replace(/\s+dash\s+/g, '-')
+    .replace(/g\s*mail/g, 'gmail')
     .replace(/gmail\s+com/g, 'gmail.com')
-    .replace(/zero/g, '0')
-    .replace(/one/g, '1')
-    .replace(/two/g, '2')
-    .replace(/three/g, '3')
-    .replace(/four/g, '4')
-    .replace(/five/g, '5')
-    .replace(/six/g, '6')
-    .replace(/seven/g, '7')
-    .replace(/eight/g, '8')
-    .replace(/nine/g, '9');
+    .replace(/\s*@\s*/g, '@')
+    .replace(/\s*\.\s*/g, '.');
 
-  // Extract phone digits
-  const digitsOnly = normalized.replace(/[^\d]/g, '');
-  let phone = '';
-  if (digitsOnly.length >= 10) {
-    phone = digitsOnly.length === 10 ? `91${digitsOnly}` : digitsOnly.slice(0, 12);
+  // Remove accidental spaces inside email local part right before @gmail.com
+  const atIdx = emailStr.indexOf('@');
+  let email = '';
+  if (atIdx > 0) {
+    const beforeAt = emailStr
+      .slice(0, atIdx)
+      .replace(/.*\b(and|email|gmail|is|my|mail)\s+/i, '')
+      .replace(/[^a-z0-9._%+-]/g, '');
+    const afterAt = emailStr
+      .slice(atIdx + 1)
+      .split(/\s+/)[0]
+      .replace(/[^a-z0-9.-]/g, '');
+    if (beforeAt && afterAt.includes('.')) {
+      email = `${beforeAt}@${afterAt}`;
+    }
   }
 
-  // Extract email
-  const compactEmailAttempt = normalized.replace(/\s*@\s*/g, '@').replace(/\s*\.\s*/g, '.');
-  const emailMatch = compactEmailAttempt.match(/[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/i);
-  const email = emailMatch ? emailMatch[0] : '';
-
-  return { phone, email };
+  return { phone, formattedPhone, email };
 }
 
-/**
- * Parses Phase 2 Step 2: Time & custom spoken instruction for a scanned medicine.
- * Example: "After lunch at 1:30 PM, tell him to take 1 tablet from the red strip"
- */
-export function parseMedicineScheduleSpeech(transcript: string): ParsedMedicineSchedule {
-  const clean = transcript.trim();
+export function parseMedicineScheduleSpeech(rawTranscript: string): ParsedMedicineSchedule {
+  const clean = cleanSpokenTranscript(rawTranscript);
   const lower = clean.toLowerCase();
 
   let slot: DoseSlot = 'Afternoon';
   let scheduledTime = '2:00 PM';
 
-  // Detect explicit time like "1:30", "2 pm", "9 am", "8:30 pm"
   const timeMatch = clean.match(/\b(\d{1,2})(?::(\d{2}))?\s*(am|pm|a\.m\.|p\.m\.)?/i);
   if (timeMatch) {
     const hour = parseInt(timeMatch[1], 10);
