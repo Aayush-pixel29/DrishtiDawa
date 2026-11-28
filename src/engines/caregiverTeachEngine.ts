@@ -1,4 +1,5 @@
 import { DoseSlot, PrescriptionItem, StripColor, VisualSignature } from '../data/prescriptions';
+import { computeVisualFingerprint } from './visualFingerprint';
 
 export interface ParsedCaregiverTeach {
   name: string;
@@ -210,13 +211,14 @@ export function extractVisualSignatureFromCanvas(canvas: HTMLCanvasElement): {
       ? 'Uniform metallic blister pack with printed band'
       : 'Smooth tablet strip surface';
 
-  // Generate compact thumbnail for Caregiver Memory preview
+  // Generate compact thumbnail + 72-D visual fingerprint for memory matching
   const thumbCanvas = document.createElement('canvas');
   thumbCanvas.width = 180;
   thumbCanvas.height = 104;
   const tCtx = thumbCanvas.getContext('2d');
   tCtx?.drawImage(canvas, 0, 0, 180, 104);
   const thumbnailDataUrl = thumbCanvas.toDataURL('image/jpeg', 0.7);
+  const fingerprint = computeVisualFingerprint(canvas);
 
   return {
     stripColor,
@@ -233,6 +235,7 @@ export function extractVisualSignatureFromCanvas(canvas: HTMLCanvasElement): {
       avgS,
       avgV,
       thumbnailDataUrl,
+      fingerprint,
     },
   };
 }

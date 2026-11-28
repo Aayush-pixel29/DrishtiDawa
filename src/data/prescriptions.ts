@@ -1,3 +1,5 @@
+import type { StripVisualFingerprint } from '../engines/visualFingerprint';
+
 export type StripColor = 'white' | 'blue' | 'red';
 export type DoseSlot = 'Morning' | 'Afternoon' | 'Night';
 export type DoseStatus = 'TAKEN' | 'PENDING' | 'ALERTED';
@@ -9,6 +11,7 @@ export interface VisualSignature {
   avgS: number;
   avgV: number;
   thumbnailDataUrl?: string;
+  fingerprint?: StripVisualFingerprint;
 }
 
 export interface PrescriptionItem {

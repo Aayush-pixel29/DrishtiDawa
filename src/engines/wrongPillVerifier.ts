@@ -1,5 +1,6 @@
 import { PrescriptionItem, StripColor } from '../data/prescriptions';
 import { extractVisualSignatureFromCanvas } from './caregiverTeachEngine';
+import { compareVisualFingerprints } from './visualFingerprint';
 import { readLabel, sharpnessScore, brightnessScore } from './ocrEngine';
 import {
   identifyFromLabel,
@@ -85,7 +86,14 @@ export async function verifyHeldStripAgainstTarget(
   );
 
   let hsvDistance = 0.18;
-  if (target.visualSignature) {
+  let visualSim = 0.85;
+  if (target.visualSignature?.fingerprint && liveVisual.visualSignature.fingerprint) {
+    visualSim = compareVisualFingerprints(
+      liveVisual.visualSignature.fingerprint,
+      target.visualSignature.fingerprint
+    );
+    hsvDistance = Number((1 - visualSim).toFixed(3));
+  } else if (target.visualSignature) {
     hsvDistance = computeCircularHsvDistance(liveVisual.visualSignature, target.visualSignature);
   } else if (liveVisual.stripColor !== target.stripColor) {
     hsvDistance = 0.62;
@@ -93,7 +101,7 @@ export async function verifyHeldStripAgainstTarget(
 
   const isWrongMedicine =
     labelComparison === 'DIFFERENT' ||
-    (labelComparison === 'UNKNOWN' && (liveVisual.stripColor !== target.stripColor || hsvDistance > 0.45));
+    (labelComparison === 'UNKNOWN' && (liveVisual.stripColor !== target.stripColor || visualSim < 0.68 || hsvDistance > 0.45));
 
   if (isWrongMedicine) {
     const detectedLabel =

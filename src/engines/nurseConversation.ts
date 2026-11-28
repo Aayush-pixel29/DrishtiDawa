@@ -115,16 +115,16 @@ export function nurseSay(
     }
   }
 
-  // Default warm English (en-IN)
+  // Default warm English (en-IN) — crisp & concise so voice turn-taking feels instant
   switch (key) {
     case 'WELCOME_Q1':
-      return 'Namaste! Welcome to DrishtiDawa, your home nurse companion. Tell me your name, and who you are setting this up for—like your grandfather or father?';
+      return 'Namaste! Welcome to DrishtiDawa. Tell me your name, and who you are setting this up for?';
     case 'ASK_CONDITION':
-      return `Hi ${cg}! I will take good care of your ${pt}. What health conditions is your ${pt.toLowerCase()} managing—like paralysis, heart stroke, high BP, diabetes, or pain?`;
+      return `Hi ${cg}! What health conditions is your ${pt.toLowerCase()} managing—like paralysis, stroke, BP, or diabetes?`;
     case 'ASK_CONTACT':
-      return `Got it, ${cg}—I have remembered ${vars.conditions || 'those health conditions'}. Please tell me your phone number and Gmail so I can alert you immediately if a dose is missed or if they feel unwell.`;
+      return `Got it, ${cg}—remembered ${vars.conditions || 'those conditions'}. Please say your 10-digit phone number and Gmail for alerts.`;
     case 'ASK_SCAN_STRIP':
-      return `Thank you, ${cg}! Opening the camera now. Hold the medicine strip steady in front of the camera and say its name—even if you mispronounce it, I will verify what it is and what it is truly for.`;
+      return `Camera is open, ${cg}. Hold the medicine strip steady in front of the camera and say its name, or tap Scan Strip.`;
     case 'ASK_TIME':
       return vars.medPurpose
         ? `I captured the screenshot and verified this is ${vars.medName} (${vars.medSalt}), ${vars.medColor}. It is for ${vars.medPurpose}. Safety note: ${vars.medWarning} What time should your ${pt.toLowerCase()} take it—like after lunch at 1:30 PM?`

@@ -128,15 +128,15 @@ export async function captureSharpestFrame(
 }
 
 /**
- * Crop → upscale → grayscale → percentile contrast stretch → optional invert.
+ * Crop → upscale (capped at 960px so mobile UI & live camera NEVER lag) → grayscale → contrast stretch → optional invert.
  */
 export function preprocessForOcr(src: HTMLCanvasElement, invert: boolean, roi: Roi = GUIDE_ROI): HTMLCanvasElement {
   const sx = src.width * roi.x;
   const sy = src.height * roi.y;
   const sw = src.width * roi.w;
   const sh = src.height * roi.h;
-  const targetW = Math.min(2000, Math.max(1400, sw * 1.6));
-  const scale = targetW / sw;
+  const targetW = Math.min(960, Math.max(640, sw));
+  const scale = targetW / Math.max(1, sw);
 
   const out = document.createElement('canvas');
   out.width = Math.round(sw * scale);

@@ -191,27 +191,40 @@ export default function App() {
 
   const activeMed = prescriptions.find((p) => p.id === activeMedId) || prescriptions[0] || null;
 
-  // Auto-open high-resolution rear camera (ideal 1280x720 for reading tiny strip text)
+  // Callback ref: immediately attaches live camera stream whenever <video> mounts on any stage (fixes freeze/stick on iOS & mobile!)
+  const bindVideoElement = useCallback((el: HTMLVideoElement | null) => {
+    videoRef.current = el;
+    if (el && streamRef.current) {
+      if (el.srcObject !== streamRef.current) {
+        el.srcObject = streamRef.current;
+      }
+      el.play().catch(() => {});
+    }
+  }, []);
+
+  // Auto-open rear camera (720p ideal for crisp text without lagging mobile GPUs)
   const ensureCameraOpen = useCallback(async () => {
     if (streamRef.current) {
-      if (videoRef.current && videoRef.current.srcObject !== streamRef.current) {
-        videoRef.current.srcObject = streamRef.current;
-        try {
-          await videoRef.current.play();
-        } catch {
-          // ignore
+      const liveTrack = streamRef.current.getVideoTracks()[0];
+      if (liveTrack && liveTrack.readyState === 'live') {
+        if (videoRef.current) {
+          if (videoRef.current.srcObject !== streamRef.current) {
+            videoRef.current.srcObject = streamRef.current;
+          }
+          videoRef.current.play().catch(() => {});
         }
+        setCameraReady(true);
+        return;
       }
-      setCameraReady(true);
-      return;
+      streamRef.current = null;
     }
 
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
         video: {
           facingMode: { ideal: 'environment' },
-          width: { ideal: 1280 },
-          height: { ideal: 720 },
+          width: { ideal: 960 },
+          height: { ideal: 540 },
         },
         audio: false,
       });
@@ -220,7 +233,7 @@ export default function App() {
       setCameraError('');
       if (videoRef.current) {
         videoRef.current.srcObject = stream;
-        await videoRef.current.play();
+        videoRef.current.play().catch(() => {});
       }
     } catch {
       setCameraReady(false);
@@ -525,11 +538,26 @@ export default function App() {
 
       if (currentStage === 'SETUP_CONTACT') {
         const contact = parseContactSpeech(text);
-        voiceEngine.setPatienceMs(1250);
+        const foundPhone = contact.formattedPhone || contact.phone || p.caregiverPhone;
+        const foundEmail = contact.email || p.caregiverEmail;
+
+        // Never hallucinate a fake phone number or email! Ask cleanly if neither was understood.
+        if (!foundPhone && !foundEmail) {
+          setLiveCaption('');
+          await say(
+            detectedLang === 'hi-IN'
+              ? 'मुझे आपका फ़ोन नंबर या जीमेल साफ़ सुनाई नहीं दिया। कृपया 10 अंकों का नंबर धीरे बोलें, या नीचे कीबोर्ड आइकन से टाइप करें।'
+              : 'I did not catch your phone number or Gmail clearly. Please say the 10 digits slowly, or tap the keyboard icon below.',
+            detectedLang
+          );
+          return;
+        }
+
+        voiceEngine.setPatienceMs(1200);
         setProfile((prev) => ({
           ...prev,
-          caregiverPhone: contact.formattedPhone || contact.phone || prev.caregiverPhone || '+91 98765 43210',
-          caregiverEmail: contact.email || prev.caregiverEmail || 'caregiver@gmail.com',
+          caregiverPhone: foundPhone || '',
+          caregiverEmail: foundEmail || '',
         }));
         setStage('SCAN_SHOW_STRIP');
         setLiveCaption('');
@@ -1085,7 +1113,8 @@ export default function App() {
             <div className="flex-1 flex flex-col justify-between gap-3">
               <div className="relative rounded-3xl overflow-hidden bg-slate-950 border-2 border-amber-400/60 aspect-[4/3] shadow-xl">
                 <video
-                  ref={videoRef}
+                  ref={bindVideoElement}
+                  autoPlay
                   muted
                   playsInline
                   className={`w-full h-full object-cover ${cameraReady ? 'block' : 'hidden'}`}
@@ -1230,7 +1259,8 @@ export default function App() {
 
               <div className="relative rounded-3xl overflow-hidden bg-slate-950 border-2 border-slate-700 aspect-[4/3]">
                 <video
-                  ref={videoRef}
+                  ref={bindVideoElement}
+                  autoPlay
                   muted
                   playsInline
                   className={`w-full h-full object-cover ${cameraReady ? 'block' : 'hidden'}`}
