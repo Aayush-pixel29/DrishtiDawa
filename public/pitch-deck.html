@@ -1,0 +1,219 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>DrishtiDawa — Round 2 Pitch Deck (Selectable Text PDF)</title>
+    <style>
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        font-family: 'Segoe UI', Roboto, Arial, sans-serif;
+        background: #0f172a;
+        color: #f8fafc;
+        margin: 0;
+        padding: 24px;
+        line-height: 1.5;
+      }
+      .toolbar {
+        max-width: 960px;
+        margin: 0 auto 24px auto;
+        background: #1e293b;
+        border: 2px solid #fbbf24;
+        padding: 16px 20px;
+        border-radius: 12px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 16px;
+      }
+      .btn {
+        background: #fbbf24;
+        color: #020617;
+        font-weight: 800;
+        border: none;
+        padding: 10px 18px;
+        border-radius: 8px;
+        cursor: pointer;
+        font-size: 14px;
+        text-decoration: none;
+      }
+      .slide {
+        max-width: 960px;
+        margin: 0 auto 28px auto;
+        background: #ffffff;
+        color: #0f172a;
+        padding: 36px 44px;
+        border-radius: 14px;
+        border-left: 10px solid #d97706;
+        box-shadow: 0 10px 25px rgba(0, 0, 0, 0.35);
+        page-break-after: always;
+      }
+      .slide-tag {
+        font-size: 12px;
+        font-weight: 800;
+        text-transform: uppercase;
+        letter-spacing: 0.06em;
+        color: #b45309;
+        margin-bottom: 6px;
+      }
+      h1, h2 {
+        margin: 0 0 14px 0;
+        color: #0f172a;
+      }
+      h1 {
+        font-size: 28px;
+      }
+      h2 {
+        font-size: 22px;
+      }
+      p, li {
+        font-size: 15px;
+        color: #1e293b;
+      }
+      ul {
+        margin: 8px 0 0 0;
+        padding-left: 22px;
+      }
+      li {
+        margin-bottom: 8px;
+      }
+      .metric-grid {
+        display: grid;
+        grid-template-columns: repeat(3, 1fr);
+        gap: 14px;
+        margin-top: 16px;
+      }
+      .metric-box {
+        background: #fffbeb;
+        border: 1px solid #fcd34d;
+        border-radius: 10px;
+        padding: 14px;
+      }
+      .metric-num {
+        font-size: 24px;
+        font-weight: 900;
+        color: #b45309;
+      }
+      @media print {
+        body {
+          background: #ffffff;
+          padding: 0;
+        }
+        .toolbar {
+          display: none;
+        }
+        .slide {
+          box-shadow: none;
+          border: 1px solid #cbd5e1;
+          border-left: 8px solid #d97706;
+          margin: 0 0 16px 0;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <div class="toolbar">
+      <div>
+        <strong style="color:#fbbf24;">100% Selectable-Text Pitch Deck PDF Generator</strong>
+        <div style="font-size:13px;color:#cbd5e1;">
+          Meets Hackathon Rule: "We read the words in your deck, not the pictures, so write your key points as text."
+        </div>
+      </div>
+      <div style="display:flex;gap:10px;">
+        <button class="btn" onclick="window.print()">Save / Print as Selectable-Text PDF</button>
+        <a class="btn" style="background:#38bdf8;" href="/">Back to Live App</a>
+      </div>
+    </div>
+
+    <!-- SLIDE 1: TITLE & CORE FLOW -->
+    <section class="slide">
+      <div class="slide-tag">Slide 1 of 6 • Healthcare Access & Everyday Access for All</div>
+      <h1>DrishtiDawa (दृष्टि-दवा) — Zero-Touch Voice & Camera Medication Companion for India</h1>
+      <p>
+        <strong>One Core Flow That Works End-to-End by Voice:</strong> Set up once by a working son or daughter on a bedside smartphone and operated 100% hands-free by elderly, post-stroke, amputee, or tremor patients in Hindi, Marathi, or Hinglish.
+      </p>
+      <ul>
+        <li><strong>Step 1 — Proactive Vernacular Wake-Up (2:00 PM):</strong> Without any screen tap, the bedside phone plays a loud Another-Room Acoustic Chime, speaks aloud in Hindi/Marathi/Hinglish (<em>"Namaste Baba, it is 2 PM. Your lunch is done, so it is time for your blood pressure tablet..."</em>), and automatically switches the microphone to active listening.</li>
+        <li><strong>Step 2 — Hands-Free Tabletop Strip Identification:</strong> The patient asks aloud, <em>"Table par konsi goli leni hai?"</em> The camera scans the foil strips on the table, highlights the target strip in green, and speaks aloud: <em>"Pick up the blue strip on the left side. Take one tablet of Amlodipine 5 mg with water."</em></li>
+        <li><strong>Step 3 — Voice Dose Confirmation & Live Family WhatsApp/Email Alert:</strong> The patient speaks aloud: <em>"Goli le liya, par thoda chakkar aa raha hai."</em> DrishtiDawa logs the dose as TAKEN, flags Dizziness, instructs the elder to sit and rest, and dispatches an instant WhatsApp and Email alert to their working child.</li>
+      </ul>
+    </section>
+
+    <!-- SLIDE 2: PROBLEM & SOLUTION -->
+    <section class="slide">
+      <div class="slide-tag">Slide 2 of 6 • Section 1: Problem and Solution</div>
+      <h2>The Problem: Daytime Medication Non-Adherence in Indian Homes</h2>
+      <ul>
+        <li><strong>High Polypharmacy & Physical Barriers:</strong> Over 81% of elderly post-stroke survivors, upper-limb amputees, and chronic patients in India are prescribed 5 to 10 medications daily. When working family caregivers leave for 8 to 10 hours, patients with paralyzed hands, amputations, severe tremors, or low English literacy cannot unlock a touchscreen, type a drug name, or read 6-point English text printed on identical-looking metallic foil strips.</li>
+        <li><strong>Clinical & Financial Harm:</strong> Indian clinical studies report 55.6% to 67% medication non-adherence during unsupervised daytime doses (especially the 2:00 PM afternoon blood pressure and stroke doses). Guessing between strips or skipping doses leads to preventable hospitalizations costing uninsured Indian families an average of Rs 31,933 out of pocket.</li>
+        <li><strong>Why Voice Comes First:</strong> For a patient with trembling, paralyzed, or amputated hands and aging eyesight, speaking in their mother tongue is the only independent, zero-touch way to verify tabletop medicines and report side effects safely.</li>
+      </ul>
+    </section>
+
+    <!-- SLIDE 3: WHO IT IS FOR & MARKET SIZE -->
+    <section class="slide">
+      <div class="slide-tag">Slide 3 of 6 • Section 2: Who It Is For & How Many</div>
+      <h2>Target Users Across Tier-1, Tier-2, and Tier-3 India</h2>
+      <ul>
+        <li><strong>Primary Patient Users (15 to 20 Million Patients):</strong> Elderly chronic-care patients, post-stroke survivors, upper-limb amputees, and Parkinson's patients living in Indian households with a smartphone who cannot grip a touchscreen or read tiny English foil blister labels during daytime hours.</li>
+        <li><strong>Family Caregiver Users (20+ Million Working Children):</strong> Working sons, daughters, and spouses across middle-class and lower-middle-class Indian families (NITI Aayog data shows 94% of Indian seniors live with family) who commute 8 to 10 hours daily and currently rely on anxious afternoon phone calls to check if parents took their BP or diabetes pills.</li>
+      </ul>
+      <div class="metric-grid">
+        <div class="metric-box">
+          <div class="metric-num">15M–20M</div>
+          <div>Hand-disabled, post-stroke & elderly multi-drug patients in India</div>
+        </div>
+        <div class="metric-box">
+          <div class="metric-num">20M+</div>
+          <div>Working family caregivers managing parents remotely during workdays</div>
+        </div>
+        <div class="metric-box">
+          <div class="metric-num">3–5x / Day</div>
+          <div>Frequency of medication verification pain point every single day</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- SLIDE 4: WHAT IT DEPENDS ON & ZERO-KEY FALLBACK -->
+    <section class="slide">
+      <div class="slide-tag">Slide 4 of 6 • Section 3: What It Depends On & Failure / Cost Resilience</div>
+      <h2>100% Free Zero-Key Edge Stack + Cloud Fallback Architecture</h2>
+      <ul>
+        <li><strong>Voice Recognition (ASR) & Text-to-Speech (TTS):</strong> Uses browser-native Web Speech API (<code>SpeechRecognition</code> supporting <code>hi-IN</code>, <code>mr-IN</code>, <code>en-IN</code> + <code>speechSynthesis</code> TTS) and Web Audio API multi-tone acoustic chimes. Zero API keys required, zero per-minute cost, and real-time response.</li>
+        <li><strong>Prescription-Locked Phonetic Intent Matcher:</strong> Custom TypeScript Levenshtein fuzzy matcher mapped strictly to the patient's active doctor prescription JSON (<em>"BP goli"</em>, <em>"neeli patti"</em>, <em>"sugar tablet"</em>, <em>"chakkar"</em>, <em>"dard"</em>) so slurred post-stroke speech or regional accents never hallucinate unprescribed drugs.</li>
+        <li><strong>Tabletop Vision Scanner (HSV Color-Zone + Blur Check + Tesseract.js v7):</strong> Combines HTML5 Canvas spatial HSV color segmentation (Left/Center/Right foil detection in &lt;15ms), Laplacian edge sharpness & luminance checks, and in-browser WebAssembly OCR via Tesseract.js v7. Includes an optional <code>VITE_GEMINI_API_KEY</code> hook for multimodal cloud verification.</li>
+        <li><strong>What Happens If Cloud Services Get Costly or Stop Working:</strong> Because DrishtiDawa runs its core speech, phonetic matching, HSV color-zone detection, and Tesseract WASM OCR 100% locally inside the browser at Rs 0 server cost, if external cloud LLMs or ASR APIs experience downtime, rate limits, or high token pricing, the app continues operating without interruption in Local Zero-Key Mode.</li>
+      </ul>
+    </section>
+
+    <!-- SLIDE 5: CLINICAL SAFETY & HONEST RISKS -->
+    <section class="slide">
+      <div class="slide-tag">Slide 5 of 6 • Clinical Safety Guardrails & Honest Risks</div>
+      <h2>The &lt;70% Confidence Zero-Guess Safety Rule</h2>
+      <ul>
+        <li><strong>Risk 1 — Room Noise, Dim Lighting, or Crumpled Generic Foil Strips:</strong> Ceiling fans, television noise, dim bedroom lighting, blurry camera frames, or local chemists substituting a different-colored generic strip can cause low recognition confidence.</li>
+        <li><strong>Mitigation — Strict Zero-Guess Safety Lock (&lt;0.70 Threshold):</strong> DrishtiDawa checks speech recognition confidence and vision clarity on every interaction. Whenever voice confidence or camera clarity drops below <strong>0.70 (70%)</strong>, the state machine refuses to guess a medicine name, displays a high-contrast <strong>RETRY / YES-NO LOCK</strong> banner, speaks aloud asking for a strict <em>"Yes / Haan"</em> or <em>"No / Nahi"</em> confirmation, and alerts the caregiver on WhatsApp and Email.</li>
+        <li><strong>Risk 2 — Rural Digital Literacy:</strong> Because standalone rural elderly smartphone literacy is low, we launch first in urban and semi-urban homes where a family smartphone already exists and is configured once by a working child.</li>
+      </ul>
+    </section>
+
+    <!-- SLIDE 6: LAUNCH PLAN & 90-DAY PILOT METRICS -->
+    <section class="slide">
+      <div class="slide-tag">Slide 6 of 6 • Section 4: Launch Plan & Measurable Success Criteria</div>
+      <h2>How We Reach First Users, Grow, and Measure Success</h2>
+      <ul>
+        <li><strong>Phase 1 — 90-Day Pilot in 100 Urban & Semi-Urban Households:</strong> Partner with stroke rehabilitation clinics, geriatric OPDs, and neighborhood pharmacies in Pune, Mumbai, and Bengaluru. Working sons/daughters scan a QR code at discharge to install the DrishtiDawa PWA on a bedside phone in 2 minutes.</li>
+        <li><strong>Phase 2 — Jan Aushadhi & Caregiver WhatsApp Distribution Loop:</strong> Every automated WhatsApp dose confirmation sent to a working caregiver includes a 1-click referral link for extended family members managing diabetic and hypertensive parents.</li>
+        <li><strong>Three Concrete 90-Day Validation Targets:</strong>
+          <ul>
+            <li>Raise 30-day medication adherence (Proportion of Days Covered) from the <strong>44% baseline to at least 80%</strong>.</li>
+            <li>Achieve <strong>95%+ accuracy</strong> on hands-free tabletop foil strip identification under everyday Indian home lighting.</li>
+            <li>Cut missed 2:00 PM afternoon doses by <strong>60%</strong> and reduce anxious workday caregiver check-in calls by <strong>50% within 30 days</strong>.</li>
+          </ul>
+        </li>
+      </ul>
+    </section>
+  </body>
+</html>

@@ -1,0 +1,9 @@
+services:
+  drishti-dawa:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: drishti-dawa-companion
+    ports:
+      - "3000:3000"
+    restart: unless-stopped
