@@ -37,6 +37,7 @@ export class VoiceEngine {
   private patienceMs = IS_IOS ? 1100 : 1250;
   private lastStartAt = 0;
   private fastFailStreak = 0;
+  private ignoreUntilMs = 0; // 350ms post-TTS echo guard so AI never hears its own tail voice!
 
   constructor() {
     if (typeof window !== 'undefined') {
@@ -140,8 +141,8 @@ export class VoiceEngine {
     };
 
     this.recognition.onresult = (event: any) => {
-      // Discard acoustic echo while AI is speaking
-      if (this.isSpeaking) return;
+      // Discard acoustic echo while AI is speaking OR during 350ms post-TTS echo guard
+      if (this.isSpeaking || Date.now() < this.ignoreUntilMs) return;
       this.fastFailStreak = 0;
 
       let newInterim = '';
@@ -348,12 +349,17 @@ export class VoiceEngine {
         if (resolved) return;
         resolved = true;
         this.isSpeaking = false;
+        this.ignoreUntilMs = Date.now() + 380; // Ignore speaker tail echo for 380ms
         this.resetBuffers();
         if (keepListeningAfter) {
           this.shouldKeepListening = true;
           this.onStatusCallback?.('LISTENING', 'Listening live — speak now');
           if (!this.isListening) {
-            this.startListening();
+            setTimeout(() => {
+              if (this.shouldKeepListening && !this.isSpeaking && !this.isListening) {
+                this.startListening();
+              }
+            }, 180);
           }
         } else {
           this.onStatusCallback?.('IDLE');

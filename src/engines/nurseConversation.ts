@@ -46,6 +46,7 @@ export function nurseSay(
     | 'ASK_SCAN_STRIP'
     | 'CONFIRM_PILL'
     | 'ASK_NICKNAME'
+    | 'ASK_DURATION'
     | 'ASK_TIME'
     | 'ASK_MORE'
     | 'PATIENT_READY'
@@ -81,7 +82,9 @@ export function nurseSay(
           ? `मैंने पत्ता पढ़ा: यह ${vars.medName}${vars.medSalt ? ` (${vars.medSalt})` : ''} है, जो ${vars.medPurpose} के काम आती है। क्या यह सही है? "हाँ" बोलिए, दोबारा स्कैन के लिए "फिर से" बोलिए, या सही नाम बताइए।`
           : `मुझे ${vars.medColor} पट्टी पर छोटे अक्षर साफ़ नहीं दिखे (${vars.medName})। दोबारा स्कैन करने के लिए "फिर से" बोलिए, या दवा का नाम बोलिए।`;
       case 'ASK_NICKNAME':
-        return `बढ़िया! ${pt} आसानी से पहचान सकें, इसके लिए इसे क्या आसान नाम या पहचान दें—जैसे "खाने से पहले वाली लाल पट्टी" या "दोपहर बीपी वाली गोली"?`;
+        return `बढ़िया! ${pt} आसानी से पहचान सकें, इसके लिए इसे क्या आसान नाम या पहचान दें—जैसे "खाने से पहले वाली लाल पट्टी"?`;
+      case 'ASK_DURATION':
+        return `डॉक्टर ने यह दवा कितने दिन खाने को बोली है—3 दिन, 1 हफ्ता, 10 दिन, या 1 महीना?`;
       case 'ASK_TIME':
         return `ठीक है (${vars.nickname || vars.medName})। ${pt} को यह दवा किस समय लेनी है—जैसे सुबह 9 बजे या दोपहर 2 बजे?`;
       case 'ASK_MORE':
@@ -107,6 +110,8 @@ export function nurseSay(
         return `मी वाचलं: हे ${vars.medName} आहे (${vars.medPurpose || 'उपचारासाठी'}). हे बरोबर आहे का? "हो" बोला, किंवा पुन्हा स्कॅन करण्यासाठी "पुन्हा" बोला.`;
       case 'ASK_NICKNAME':
         return `${pt} ना लक्षात राहण्यासाठी याला काय सोपं नाव द्यायचं—उदा. "जेवणाआधीची लाल पट्टी"?`;
+      case 'ASK_DURATION':
+        return `डॉक्टरांनी हे औषध किती दिवस घ्यायला सांगितलं आहे—३ दिवस, १ आठवडा, १० दिवस, की १ महिना?`;
       case 'ASK_TIME':
         return `ठीक आहे. ${pt} ना ही गोळी किती वाजता द्यायची?`;
       case 'ASK_MORE':
@@ -132,7 +137,9 @@ export function nurseSay(
         ? `I read ${vars.medName}${vars.medSalt ? ` (${vars.medSalt})` : ''}, used for ${vars.medPurpose}. Is this correct? Say "Yes", say "Retry" to scan again, or say the right medicine name.`
         : `I could not read the tiny print clearly on this ${vars.medColor} strip. Say "Retry" to scan again in better light, or tell me its name.`;
     case 'ASK_NICKNAME':
-      return `Great! What simple nickname or hint should I tell your ${pt.toLowerCase()} so they recognize it easily—like "before-lunch red strip" or "afternoon blue BP tablet"?`;
+      return `Great! What simple nickname should I tell your ${pt.toLowerCase()}—like "before-lunch red strip" or "afternoon blue tablet"?`;
+    case 'ASK_DURATION':
+      return `How many days did the doctor prescribe this pill—3 days, 1 week, 10 days, or 1 month?`;
     case 'ASK_TIME':
       return `Got it (${vars.nickname || vars.medName}). What time should your ${pt.toLowerCase()} take it—like 9 AM or 2 PM?`;
     case 'ASK_MORE':

@@ -260,3 +260,22 @@ export function parseMedicineScheduleSpeech(rawTranscript: string): ParsedMedici
     stripRemark,
   };
 }
+
+/**
+ * Parses spoken course duration: "3 days", "1 week", "10 days", "1 month", "ek hafta", "10 din", "ek mahina".
+ */
+export function parseCourseDurationSpeech(rawTranscript: string): number {
+  const lower = cleanSpokenTranscript(rawTranscript).toLowerCase();
+  if (/\b(month|mahina|mahine|30)\b/i.test(lower)) return 30;
+  if (/\b(two\s*weeks?|2\s*weeks?|do\s*hafte|14|15)\b/i.test(lower)) return 14;
+  if (/\b(week|hafta|hafte|saptah|7)\b/i.test(lower)) return 7;
+  if (/\b(10|ten|das)\b/i.test(lower)) return 10;
+  if (/\b(5|five|paanch)\b/i.test(lower)) return 5;
+  if (/\b(3|three|teen)\b/i.test(lower)) return 3;
+  const numMatch = lower.match(/\b(\d{1,3})\b/);
+  if (numMatch) {
+    const n = parseInt(numMatch[1], 10);
+    if (n >= 1 && n <= 180) return n;
+  }
+  return 7;
+}

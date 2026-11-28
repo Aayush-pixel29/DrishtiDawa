@@ -13,11 +13,12 @@ import {
   Clock,
   HeartPulse,
   UserCheck,
-  Sparkles,
   Keyboard,
   Send,
   ScanLine,
   RefreshCw,
+  ClipboardList,
+  Sliders,
 } from 'lucide-react';
 import { PrescriptionItem } from './data/prescriptions';
 import {
@@ -57,6 +58,7 @@ import {
   parsePatientConditionSpeech,
   parseContactSpeech,
   parseMedicineScheduleSpeech,
+  parseCourseDurationSpeech,
   cleanSpokenTranscript,
 } from './engines/voiceSetupParser';
 import {
@@ -68,6 +70,8 @@ import {
   passesZeroGuessSafety,
   WhatsAppAlertMessage,
 } from './engines/stateMachine';
+import { AnimatedWelcome } from './components/AnimatedWelcome';
+import { CarePlanTab } from './components/CarePlanTab';
 
 type AppStage =
   | 'WELCOME'
@@ -77,20 +81,34 @@ type AppStage =
   | 'SCAN_SHOW_STRIP'
   | 'SCAN_CONFIRM_PILL'
   | 'SCAN_NICKNAME'
+  | 'SCAN_DURATION'
   | 'SCAN_ASK_TIME'
   | 'SCAN_ASK_MORE'
   | 'PATIENT_HOME';
 
-const STORAGE_PROFILE = 'drishti_profile_v6';
-const STORAGE_MEDS = 'drishti_meds_v6';
+type BottomTab = 'COMPANION' | 'SETUP' | 'CARE_PLAN';
+
+const STORAGE_PROFILE = 'drishti_profile_v7';
+const STORAGE_MEDS = 'drishti_meds_v7';
+
+const EMPTY_PROFILE: CaregiverProfile = {
+  caregiverName: '',
+  caregiverRelation: '',
+  patientRelation: 'Grandfather',
+  patientCondition: '',
+  caregiverPhone: '',
+  caregiverEmail: '',
+};
 
 export default function App() {
   const [stage, setStage] = useState<AppStage>('WELCOME');
+  const [activeTab, setActiveTab] = useState<BottomTab>('SETUP');
+  const [singleSectionEdit, setSingleSectionEdit] = useState<boolean>(false);
   const [nurseLang, setNurseLang] = useState<SupportedLanguage>('en-IN');
   const [voiceState, setVoiceState] = useState<'IDLE' | 'LISTENING' | 'SPEAKING'>('IDLE');
   const [liveCaption, setLiveCaption] = useState<string>('');
   const [aiMessage, setAiMessage] = useState<string>(
-    'Tap once to wake your home nurse. Speak in Hindi, English, or Marathi—no typing needed.'
+    'Tap Start Fresh to begin your voice-guided Home Nurse setup.'
   );
   const [statusBannerTone, setStatusBannerTone] = useState<'DEFAULT' | 'VERIFY' | 'SUCCESS' | 'ALERT'>('DEFAULT');
 
@@ -105,14 +123,7 @@ export default function App() {
     } catch {
       // ignore
     }
-    return {
-      caregiverName: '',
-      caregiverRelation: '',
-      patientRelation: 'Grandfather',
-      patientCondition: '',
-      caregiverPhone: '',
-      caregiverEmail: '',
-    };
+    return EMPTY_PROFILE;
   });
 
   const [prescriptions, setPrescriptions] = useState<PrescriptionItem[]>(() => {
@@ -126,6 +137,7 @@ export default function App() {
   });
 
   const [pendingMedDraft, setPendingMedDraft] = useState<PrescriptionItem | null>(null);
+  const [replacingMedId, setReplacingMedId] = useState<string | null>(null);
   const [ocrEvidenceNote, setOcrEvidenceNote] = useState<string>('');
   const [focusCoachText, setFocusCoachText] = useState<string>('Hold printed side ~20 cm from camera');
   const [focusReady, setFocusReady] = useState<boolean>(false);
@@ -135,21 +147,24 @@ export default function App() {
   const [cameraError, setCameraError] = useState<string>('');
   const [isScanning, setIsScanning] = useState<boolean>(false);
   const [lastConfidence, setLastConfidence] = useState<number>(0.94);
+  const [simNoisy, setSimNoisy] = useState<boolean>(false);
+  const [sampleDataUrl, setSampleDataUrl] = useState<string>('');
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const stageRef = useRef<AppStage>(stage);
+  const voiceStateRef = useRef<'IDLE' | 'LISTENING' | 'SPEAKING'>(voiceState);
+  const singleEditRef = useRef<boolean>(singleSectionEdit);
   const langRef = useRef<SupportedLanguage>(nurseLang);
   const profileRef = useRef<CaregiverProfile>(profile);
   const pendingMedRef = useRef<PrescriptionItem | null>(pendingMedDraft);
+  const replacingMedIdRef = useRef<string | null>(replacingMedId);
   const prescriptionsRef = useRef<PrescriptionItem[]>(prescriptions);
   const activeMedIdRef = useRef<string>(activeMedId);
   const pendingConfirmRef = useRef<{ medId: string } | null>(null);
   const isScanningRef = useRef<boolean>(false);
   const simNoisyRef = useRef<boolean>(false);
-  const [simNoisy, setSimNoisy] = useState<boolean>(false);
-  const [sampleDataUrl, setSampleDataUrl] = useState<string>('');
 
   useEffect(() => {
     void warmUpOcr().catch(() => {});
@@ -162,6 +177,14 @@ export default function App() {
     else if (stage === 'SETUP_CONTACT') voiceEngine.setExpectedVocabulary(VOCAB_CONTACT);
     else voiceEngine.setExpectedVocabulary([]);
   }, [stage]);
+
+  useEffect(() => {
+    voiceStateRef.current = voiceState;
+  }, [voiceState]);
+
+  useEffect(() => {
+    singleEditRef.current = singleSectionEdit;
+  }, [singleSectionEdit]);
 
   useEffect(() => {
     langRef.current = nurseLang;
@@ -180,6 +203,10 @@ export default function App() {
   useEffect(() => {
     pendingMedRef.current = pendingMedDraft;
   }, [pendingMedDraft]);
+
+  useEffect(() => {
+    replacingMedIdRef.current = replacingMedId;
+  }, [replacingMedId]);
 
   useEffect(() => {
     prescriptionsRef.current = prescriptions;
@@ -252,19 +279,22 @@ export default function App() {
     }
   }, []);
 
-  const isCameraStage =
-    stage === 'SCAN_SHOW_STRIP' ||
-    stage === 'SCAN_CONFIRM_PILL' ||
-    stage === 'SCAN_NICKNAME' ||
-    stage === 'SCAN_ASK_TIME' ||
-    stage === 'SCAN_ASK_MORE' ||
-    stage === 'PATIENT_HOME';
+  const needsCamera =
+    stage !== 'WELCOME' &&
+    ((activeTab === 'COMPANION' && stage === 'PATIENT_HOME') ||
+      (activeTab === 'SETUP' &&
+        (stage === 'SCAN_SHOW_STRIP' ||
+          stage === 'SCAN_CONFIRM_PILL' ||
+          stage === 'SCAN_NICKNAME' ||
+          stage === 'SCAN_DURATION' ||
+          stage === 'SCAN_ASK_TIME' ||
+          stage === 'SCAN_ASK_MORE')));
 
   useEffect(() => {
-    if (isCameraStage) {
+    if (needsCamera) {
       void ensureCameraOpen();
     }
-  }, [isCameraStage, ensureCameraOpen]);
+  }, [needsCamera, ensureCameraOpen]);
 
   const grabBestFrame = useCallback(async (): Promise<{
     canvas: HTMLCanvasElement;
@@ -317,7 +347,7 @@ export default function App() {
     []
   );
 
-  // Camera-First Generic Medicine Enrollment -> Always moves to SCAN_CONFIRM_PILL so wrong reads NEVER auto-save!
+  // Camera-First Generic Medicine Scan -> Always pauses at SCAN_CONFIRM_PILL (Confirm or Retry!)
   const runCameraFirstEnrollScan = useCallback(
     async (spokenHint = '') => {
       if (isScanningRef.current) return;
@@ -367,7 +397,7 @@ export default function App() {
         `${ocrRes.text} ${id.salts.map((s) => s.name).join(' ')}`
       );
 
-      setPendingMedDraft(draft);
+      setPendingMedDraft({ ...draft, courseDays: 7, daysCompleted: 0, pillsRemaining: 7 });
       setOcrEvidenceNote(id.evidence[0] || `Captured ${visual.visualSignature.dominantColorLabel}`);
       isScanningRef.current = false;
       setIsScanning(false);
@@ -395,18 +425,20 @@ export default function App() {
     [grabBestFrame, say]
   );
 
-  // Live Focus/Distance Coach + Automatic Hands-Free Scan when strip is held steady in focus!
+  // Live Focus/Distance Coach + Safe Auto-Scan (NEVER fires while AI is speaking!)
   useEffect(() => {
-    if (stage !== 'SCAN_SHOW_STRIP' || !cameraReady) return;
+    if (stage !== 'SCAN_SHOW_STRIP' || activeTab !== 'SETUP' || !cameraReady) return;
     let steadySharpTicks = 0;
     const timer = setInterval(() => {
-      if (isScanningRef.current || !videoRef.current) return;
+      if (isScanningRef.current || voiceStateRef.current === 'SPEAKING' || !videoRef.current) {
+        steadySharpTicks = 0;
+        return;
+      }
       const q = inspectLiveFrameQuality(videoRef.current);
       setFocusReady(q.ready);
       setFocusCoachText(langRef.current === 'hi-IN' ? q.hintHi : q.hintEn);
       if (q.ready) {
         steadySharpTicks++;
-        // Auto-capture once held steady & sharp for ~1.5s
         if (steadySharpTicks >= 3 && stageRef.current === 'SCAN_SHOW_STRIP') {
           steadySharpTicks = 0;
           void runCameraFirstEnrollScan('');
@@ -414,20 +446,20 @@ export default function App() {
       } else {
         steadySharpTicks = 0;
       }
-    }, 550);
+    }, 650);
     return () => clearInterval(timer);
-  }, [stage, cameraReady, runCameraFirstEnrollScan]);
+  }, [stage, activeTab, cameraReady, runCameraFirstEnrollScan]);
 
-  //Retry helper for both Caregiver Setup and Grandpa Mode
   const handleRetryEnrollScan = useCallback(async () => {
     setPendingMedDraft(null);
     setOcrEvidenceNote('');
+    setActiveTab('SETUP');
     setStage('SCAN_SHOW_STRIP');
     const lang = langRef.current;
     await say(
       lang === 'hi-IN'
         ? 'ठीक है, फिर से स्कैन करते हैं। पत्ते के छोटे अक्षरों वाला हिस्सा कैमरे से लगभग 20 सेमी दूर सीधा रखें।'
-        : 'Okay, let us scan again. Hold the printed back of the strip steady ~20 cm from the camera in good light.',
+        : 'Okay, let us scan again. Hold the printed side of the strip steady ~20 cm from the camera.',
       lang
     );
   }, [say]);
@@ -447,7 +479,33 @@ export default function App() {
     );
   }, [say]);
 
-  // Verify medicine held in front of Elder's camera OR explain ANY unknown strip!
+  const handleSetCourseDuration = useCallback(
+    async (days: number) => {
+      const draft = pendingMedRef.current;
+      if (!draft) return;
+      const updated: PrescriptionItem = {
+        ...draft,
+        courseDays: days,
+        daysCompleted: 0,
+        pillsRemaining: days,
+      };
+      setPendingMedDraft(updated);
+      setStage('SCAN_ASK_TIME');
+      setLiveCaption('');
+      const lang = langRef.current;
+      await say(
+        nurseSay(lang, 'ASK_TIME', {
+          patientRelation: profileRef.current.patientRelation,
+          medName: updated.name,
+          nickname: updated.elderNickname,
+        }),
+        lang
+      );
+    },
+    [say]
+  );
+
+  // Verify medicine held in front of Elder's camera OR explain ANY unknown strip
   const verifyMedicineInCamera = useCallback(
     async (explainAnyUnknown = false) => {
       if (isScanningRef.current) return;
@@ -474,7 +532,7 @@ export default function App() {
           setStatusBannerTone('ALERT');
           await say(
             lang === 'hi-IN'
-              ? 'पत्ते के छोटे अक्षर साफ़ नहीं दिखे। कृपया रोशनी में कैमरे से 20 सेमी दूर सीधा रखकर "फिर से चेक" बोलें।'
+              ? 'पत्ते के छोटे अक्षर साफ़ नहीं दिखे। कृपया रोशनी में कैमरे से 20 सेमी दूर सीधा रखकर "फिर से" बोलें।'
               : 'I could not read the tiny print clearly. Hold the printed side ~20 cm from the camera in good light and say Retry.',
             lang
           );
@@ -530,6 +588,7 @@ export default function App() {
         meds.find((m) => m.status === 'PENDING') ||
         meds[0];
       if (!med) {
+        setActiveTab('SETUP');
         setStage('SCAN_SHOW_STRIP');
         await say(
           nurseSay(langRef.current, 'ASK_SCAN_STRIP', {
@@ -581,8 +640,15 @@ export default function App() {
           caregiverRelation: parsed.caregiverRelation,
           patientRelation: parsed.patientRelation,
         }));
-        setStage('SETUP_CONDITION');
         setLiveCaption('');
+        if (singleEditRef.current) {
+          setSingleSectionEdit(false);
+          setActiveTab('CARE_PLAN');
+          setStage('PATIENT_HOME');
+          await say(`Updated caregiver to ${parsed.caregiverName} for ${parsed.patientRelation}.`, detectedLang, false);
+          return;
+        }
+        setStage('SETUP_CONDITION');
         await say(
           nurseSay(detectedLang, 'ASK_CONDITION', {
             caregiverName: parsed.caregiverName,
@@ -595,12 +661,20 @@ export default function App() {
 
       if (currentStage === 'SETUP_CONDITION') {
         const condition = parsePatientConditionSpeech(text);
-        const mergedCondition = p.patientCondition
-          ? `${p.patientCondition}, ${condition}`
-          : condition;
+        const mergedCondition =
+          singleEditRef.current || !p.patientCondition
+            ? condition
+            : `${p.patientCondition}, ${condition}`;
         setProfile((prev) => ({ ...prev, patientCondition: mergedCondition }));
-        setStage('SETUP_CONTACT');
         setLiveCaption('');
+        if (singleEditRef.current) {
+          setSingleSectionEdit(false);
+          setActiveTab('CARE_PLAN');
+          setStage('PATIENT_HOME');
+          await say(`Updated health conditions to ${mergedCondition}.`, detectedLang, false);
+          return;
+        }
+        setStage('SETUP_CONTACT');
         voiceEngine.setPatienceMs(1700);
         await say(
           nurseSay(detectedLang, 'ASK_CONTACT', {
@@ -615,15 +689,15 @@ export default function App() {
 
       if (currentStage === 'SETUP_CONTACT') {
         const contact = parseContactSpeech(text);
-        const foundPhone = contact.formattedPhone || contact.phone || p.caregiverPhone;
-        const foundEmail = contact.email || p.caregiverEmail;
+        const foundPhone = contact.formattedPhone || contact.phone || (singleEditRef.current ? '' : p.caregiverPhone);
+        const foundEmail = contact.email || (singleEditRef.current ? '' : p.caregiverEmail);
 
         if (!foundPhone && !foundEmail) {
           setLiveCaption('');
           await say(
             detectedLang === 'hi-IN'
-              ? 'मुझे फ़ोन नंबर या जीमेल साफ़ सुनाई नहीं दिया। कृपया 10 अंकों का नंबर धीरे बोलें, या कीबोर्ड से टाइप करें।'
-              : 'I did not catch your phone number or Gmail clearly. Please say the 10 digits slowly, or tap the keyboard icon below.',
+              ? 'फ़ोन नंबर या जीमेल साफ़ सुनाई नहीं दिया। कृपया 10 अंकों का नंबर धीरे बोलें, या कीबोर्ड से टाइप करें।'
+              : 'I did not catch your phone number or Gmail clearly. Say the 10 digits slowly, or tap the keyboard icon.',
             detectedLang
           );
           return;
@@ -632,11 +706,18 @@ export default function App() {
         voiceEngine.setPatienceMs(1200);
         setProfile((prev) => ({
           ...prev,
-          caregiverPhone: foundPhone || '',
-          caregiverEmail: foundEmail || '',
+          caregiverPhone: foundPhone || prev.caregiverPhone,
+          caregiverEmail: foundEmail || prev.caregiverEmail,
         }));
-        setStage('SCAN_SHOW_STRIP');
         setLiveCaption('');
+        if (singleEditRef.current) {
+          setSingleSectionEdit(false);
+          setActiveTab('CARE_PLAN');
+          setStage('PATIENT_HOME');
+          await say('Updated your alert contact details.', detectedLang, false);
+          return;
+        }
+        setStage('SCAN_SHOW_STRIP');
         await say(
           nurseSay(detectedLang, 'ASK_SCAN_STRIP', {
             caregiverName: p.caregiverName,
@@ -652,12 +733,10 @@ export default function App() {
         return;
       }
 
-      // NEW STEP: Confirm Scanned Pill, Retry Scan, or Override by Spoken Name!
       if (currentStage === 'SCAN_CONFIRM_PILL') {
         const lower = text.toLowerCase();
         setLiveCaption('');
 
-        // 1. User says "Retry" / "Wrong" / "Galat" / "Dobara" / "Phir se" (with no new pill name)
         if (
           /\b(retry|again|rescan|re-scan|dobara|phir se|galat|wrong|nahi|no|nako)\b/i.test(lower) &&
           lower.split(/\s+/).length <= 4
@@ -666,7 +745,6 @@ export default function App() {
           return;
         }
 
-        // 2. User says "Yes" / "Correct" / "Haan" / "Sahi hai" / "Ho"
         if (
           /\b(yes|correct|right|haan|ha|sahi|ok|okay|ho|barobar|theek)\b/i.test(lower) ||
           /(हाँ|सही|ठीक|हो|बरोबर)/.test(text)
@@ -679,7 +757,7 @@ export default function App() {
           return;
         }
 
-        // 3. User spoke the real medicine name ("This is Telmisartan 40 mg" / "No, it is Crocin") -> look up live & re-confirm!
+        // User spoke the medicine name to override/correct OCR
         let correctedId = identifyFromLabel(pendingMedRef.current?.ocrKeywords.join(' ') || '', text);
         correctedId = await refineUnknownSaltsOnline(correctedId);
         const parsedSpoken = parseCaregiverTeachSpeech(text);
@@ -730,7 +808,6 @@ export default function App() {
         return;
       }
 
-      // NEW STEP: Dada-ji's Easy Nickname / Strip Hint ("Khane se pehle wali laal goli")
       if (currentStage === 'SCAN_NICKNAME') {
         const cleanedNick = cleanSpokenTranscript(text);
         const skipNick = /\b(skip|none|no|nothing|rehne do)\b/i.test(cleanedNick.toLowerCase());
@@ -744,17 +821,16 @@ export default function App() {
               : pendingMedRef.current.aliases,
           };
           setPendingMedDraft(updated);
-          setStage('SCAN_ASK_TIME');
+          setStage('SCAN_DURATION');
           setLiveCaption('');
-          await say(
-            nurseSay(detectedLang, 'ASK_TIME', {
-              patientRelation: p.patientRelation,
-              medName: updated.name,
-              nickname: nick,
-            }),
-            detectedLang
-          );
+          await say(nurseSay(detectedLang, 'ASK_DURATION'), detectedLang);
         }
+        return;
+      }
+
+      if (currentStage === 'SCAN_DURATION') {
+        const days = parseCourseDurationSpeech(text);
+        await handleSetCourseDuration(days);
         return;
       }
 
@@ -769,8 +845,14 @@ export default function App() {
             doseInstruction: sched.instruction,
             stripLabel: sched.stripRemark || draft.stripLabel,
           };
-          setPrescriptions((prev) => [finalized, ...prev]);
-          setActiveMedId(finalized.id);
+          const replaceId = replacingMedIdRef.current;
+          setPrescriptions((prev) =>
+            replaceId
+              ? prev.map((m) => (m.id === replaceId ? { ...finalized, id: replaceId } : m))
+              : [finalized, ...prev]
+          );
+          setReplacingMedId(null);
+          setActiveMedId(replaceId || finalized.id);
           setPendingMedDraft(null);
           setStage('SCAN_ASK_MORE');
           setLiveCaption('');
@@ -799,6 +881,7 @@ export default function App() {
             detectedLang
           );
         } else {
+          setActiveTab('COMPANION');
           setStage('PATIENT_HOME');
           setLiveCaption('');
           await say(
@@ -832,7 +915,15 @@ export default function App() {
           const marked = passesZeroGuessSafety(confidence);
           if (marked) {
             setPrescriptions((prev) =>
-              prev.map((m) => (m.id === med.id ? { ...m, status: 'TAKEN' } : m))
+              prev.map((m) =>
+                m.id === med.id
+                  ? {
+                      ...m,
+                      status: 'TAKEN',
+                      daysCompleted: Math.min(m.courseDays || 7, (m.daysCompleted || 0) + 1),
+                    }
+                  : m
+              )
             );
           }
           setStatusBannerTone('ALERT');
@@ -910,7 +1001,15 @@ export default function App() {
           pendingConfirmRef.current = null;
           const med = parsed.matchedPrescription || currentTarget;
           setPrescriptions((prev) =>
-            prev.map((m) => (m.id === med.id ? { ...m, status: 'TAKEN' } : m))
+            prev.map((m) =>
+              m.id === med.id
+                ? {
+                    ...m,
+                    status: 'TAKEN',
+                    daysCompleted: Math.min(m.courseDays || 7, (m.daysCompleted || 0) + 1),
+                  }
+                : m
+            )
           );
           setStatusBannerTone('SUCCESS');
           const cg = p.caregiverName || 'your family';
@@ -929,7 +1028,6 @@ export default function App() {
           return;
         }
 
-        // Live Retry or Check by Voice ("Retry", "Dobara check karo", "Check", "Verify")
         if (
           parsed.intent === 'IDENTIFY_PILL' ||
           /\b(check|verify|retry|again|rescan|dobara|phir se|show|ready|okay|ok|see|dekho|batao|scan)\b/i.test(
@@ -968,6 +1066,7 @@ export default function App() {
       dispatchCaregiverAlert,
       handleConfirmPillMoveToNickname,
       handleRetryEnrollScan,
+      handleSetCourseDuration,
       runCameraFirstEnrollScan,
       say,
       verifyMedicineInCamera,
@@ -1015,37 +1114,71 @@ export default function App() {
     };
   }, [stage, triggerScheduledReminder]);
 
-  const handleStartVoiceSetup = async () => {
-    setStage('SETUP_WHO');
-    await say(nurseSay(nurseLang, 'WELCOME_Q1'), nurseLang);
-  };
-
-  const handleEnterPatientMode = async () => {
-    setStage('PATIENT_HOME');
-    await triggerScheduledReminder();
-  };
-
-  const handleResetAll = () => {
+  // Start Fresh Setup (clears stale saved data cleanly!)
+  const handleStartFreshSetup = async () => {
     voiceEngine.stopListening();
     window.speechSynthesis?.cancel();
     localStorage.removeItem(STORAGE_PROFILE);
     localStorage.removeItem(STORAGE_MEDS);
-    setProfile({
-      caregiverName: '',
-      caregiverRelation: '',
-      patientRelation: 'Grandfather',
-      patientCondition: '',
-      caregiverPhone: '',
-      caregiverEmail: '',
-    });
+    setProfile(EMPTY_PROFILE);
     setPrescriptions([]);
     setPendingMedDraft(null);
+    setReplacingMedId(null);
+    setSingleSectionEdit(false);
     setAlerts([]);
-    setStage('WELCOME');
-    setStatusBannerTone('DEFAULT');
     setLiveCaption('');
-    setShowTypeInput(false);
-    setAiMessage('Tap once to wake your home nurse. Speak in Hindi, English, or Marathi—no typing needed.');
+    setActiveTab('SETUP');
+    setStage('SETUP_WHO');
+    await say(nurseSay(nurseLang, 'WELCOME_Q1'), nurseLang);
+  };
+
+  const handleOpenExistingCompanion = async () => {
+    setActiveTab('COMPANION');
+    setStage('PATIENT_HOME');
+    await triggerScheduledReminder();
+  };
+
+  // Individual Section Edit/Retry from Care Plan Tab
+  const handleEditSectionFromCarePlan = async (section: 'WHO' | 'CONDITION' | 'CONTACT' | 'ADD_MED') => {
+    setActiveTab('SETUP');
+    setLiveCaption('');
+    if (section === 'ADD_MED') {
+      setSingleSectionEdit(false);
+      setReplacingMedId(null);
+      setPendingMedDraft(null);
+      setStage('SCAN_SHOW_STRIP');
+      await say(
+        nurseSay(langRef.current, 'ASK_SCAN_STRIP', {
+          caregiverName: profileRef.current.caregiverName,
+          patientRelation: profileRef.current.patientRelation,
+        }),
+        langRef.current
+      );
+      return;
+    }
+    setSingleSectionEdit(true);
+    if (section === 'WHO') {
+      setStage('SETUP_WHO');
+      await say(nurseSay(langRef.current, 'WELCOME_Q1'), langRef.current);
+    } else if (section === 'CONDITION') {
+      setStage('SETUP_CONDITION');
+      await say(
+        nurseSay(langRef.current, 'ASK_CONDITION', {
+          caregiverName: profileRef.current.caregiverName,
+          patientRelation: profileRef.current.patientRelation,
+        }),
+        langRef.current
+      );
+    } else {
+      setStage('SETUP_CONTACT');
+      await say(
+        nurseSay(langRef.current, 'ASK_CONTACT', {
+          caregiverName: profileRef.current.caregiverName,
+          patientRelation: profileRef.current.patientRelation,
+        }),
+        langRef.current
+      );
+    }
   };
 
   const handleOrbTap = () => {
@@ -1083,10 +1216,12 @@ export default function App() {
                 Drishti<span className="text-amber-400">Dawa</span>
               </h1>
               <p className="text-[10px] text-slate-400 font-semibold mt-0.5">
-                {stage === 'PATIENT_HOME'
-                  ? `${profile.patientRelation || 'Elder'} Home Nurse`
-                  : stage === 'WELCOME'
+                {stage === 'WELCOME'
                   ? 'Personal Voice & Vision Nurse'
+                  : activeTab === 'COMPANION'
+                  ? `${profile.patientRelation || 'Elder'} Companion`
+                  : activeTab === 'CARE_PLAN'
+                  ? 'Care Plan & Course History'
                   : 'Voice & Vision Setup'}
               </p>
             </div>
@@ -1121,8 +1256,12 @@ export default function App() {
             {stage !== 'WELCOME' && (
               <button
                 type="button"
-                onClick={handleResetAll}
-                title="Start Over"
+                onClick={() => {
+                  voiceEngine.stopListening();
+                  window.speechSynthesis?.cancel();
+                  setStage('WELCOME');
+                }}
+                title="Home / Welcome"
                 className="p-1.5 rounded-full bg-slate-800 text-slate-400 hover:text-white"
               >
                 <RotateCcw className="w-3.5 h-3.5" />
@@ -1134,351 +1273,371 @@ export default function App() {
         <canvas ref={canvasRef} className="hidden" />
 
         {/* ==================== MAIN SCREEN BODY ==================== */}
-        <main className="flex-1 flex flex-col justify-between p-5 overflow-y-auto gap-3.5">
-          {/* ---------- 1. WELCOME SCREEN ---------- */}
+        <main className="flex-1 flex flex-col justify-between p-4 overflow-y-auto gap-3">
+          {/* ---------- 0. ANIMATED WELCOME SCREEN ---------- */}
           {stage === 'WELCOME' && (
-            <div className="flex-1 flex flex-col items-center justify-center text-center gap-7 py-6">
-              <div className="space-y-2">
-                <span className="px-3 py-1 rounded-full bg-amber-400/15 text-amber-300 text-xs font-bold border border-amber-400/30">
-                  Home Nurse • Auto-Reads Small Strip Print
-                </span>
-                <h2 className="text-3xl font-black tracking-tight text-white">
-                  Welcome to <span className="text-amber-400">DrishtiDawa</span>
-                </h2>
-                <p className="text-sm text-slate-300 max-w-[300px] mx-auto leading-relaxed">
-                  Speak in Hindi, English, or Marathi. Hold any medicine strip steady—DrishtiDawa reads the small print, explains its true use, and protects your elders.
-                </p>
-              </div>
-
-              <button
-                type="button"
-                onClick={() => void handleStartVoiceSetup()}
-                className="relative group w-40 h-40 rounded-full bg-gradient-to-br from-amber-300 via-amber-400 to-orange-500 text-slate-950 flex flex-col items-center justify-center shadow-[0_0_50px_rgba(251,191,36,0.35)] hover:scale-105 active:scale-95 transition-all"
-              >
-                <span className="absolute inset-0 rounded-full border-4 border-amber-300/60 animate-ping opacity-30" />
-                <Mic className="w-12 h-12 stroke-[2.5] mb-1" />
-                <span className="font-black text-sm tracking-tight">Tap to Begin</span>
-                <span className="text-[10px] font-bold opacity-80">Speak Naturally</span>
-              </button>
-
-              {hasSavedProfile && (
-                <button
-                  type="button"
-                  onClick={() => void handleEnterPatientMode()}
-                  className="px-4 py-2.5 rounded-2xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-bold text-amber-300 flex items-center gap-2"
-                >
-                  <Sparkles className="w-4 h-4" />
-                  <span>Open {profile.patientRelation}'s Companion ({profile.caregiverName})</span>
-                </button>
-              )}
-            </div>
+            <AnimatedWelcome
+              hasSavedProfile={hasSavedProfile}
+              savedPatientRelation={profile.patientRelation}
+              savedCaregiverName={profile.caregiverName}
+              savedMedCount={prescriptions.length}
+              onStartFreshSetup={() => void handleStartFreshSetup()}
+              onOpenExistingCompanion={() => void handleOpenExistingCompanion()}
+            />
           )}
 
-          {/* ---------- 2. VOICE-GUIDED SETUP ---------- */}
-          {(stage === 'SETUP_WHO' || stage === 'SETUP_CONDITION' || stage === 'SETUP_CONTACT') && (
-            <div className="flex-1 flex flex-col justify-between gap-4">
-              <div className="flex items-center justify-center gap-2 pt-1">
-                {['SETUP_WHO', 'SETUP_CONDITION', 'SETUP_CONTACT'].map((st, idx) => (
-                  <div
-                    key={st}
-                    className={`h-1.5 rounded-full transition-all ${
-                      stage === st
-                        ? 'w-10 bg-amber-400'
-                        : idx < ['SETUP_WHO', 'SETUP_CONDITION', 'SETUP_CONTACT'].indexOf(stage)
-                        ? 'w-6 bg-emerald-400'
-                        : 'w-6 bg-slate-800'
-                    }`}
-                  />
-                ))}
-              </div>
-
-              <div className="bg-slate-950 border border-amber-400/40 rounded-3xl p-5 shadow-lg space-y-2">
-                <div className="flex items-center gap-2 text-amber-400 text-xs font-black uppercase">
-                  <Volume2 className="w-4 h-4" />
-                  <span>DrishtiDawa Home Nurse</span>
-                </div>
-                <p className="text-base font-bold text-white leading-snug">{aiMessage}</p>
-              </div>
-
-              <div className="bg-slate-950/70 border border-slate-800 rounded-2xl p-4 space-y-2.5 text-xs">
-                <div className="flex items-center justify-between">
-                  <span className="text-slate-400 flex items-center gap-1.5">
-                    <UserCheck className="w-3.5 h-3.5 text-amber-400" /> Setup by
-                  </span>
-                  <span className="font-bold text-white">
-                    {profile.caregiverName
-                      ? `${profile.caregiverName} (${profile.caregiverRelation}) → ${profile.patientRelation}`
-                      : 'Listening…'}
-                  </span>
-                </div>
-                <div className="flex items-center justify-between border-t border-slate-800/80 pt-2">
-                  <span className="text-slate-400 flex items-center gap-1.5">
-                    <HeartPulse className="w-3.5 h-3.5 text-red-400" /> Health condition
-                  </span>
-                  <span className="font-bold text-white text-right max-w-[200px] truncate">
-                    {profile.patientCondition || (stage === 'SETUP_CONDITION' ? 'Listening…' : '—')}
-                  </span>
-                </div>
-                <div className="flex items-center justify-between border-t border-slate-800/80 pt-2">
-                  <span className="text-slate-400 flex items-center gap-1.5">
-                    <MessageSquare className="w-3.5 h-3.5 text-emerald-400" /> Alert contact
-                  </span>
-                  <span className="font-bold text-emerald-300 text-right max-w-[200px] truncate">
-                    {profile.caregiverPhone || profile.caregiverEmail
-                      ? `${profile.caregiverPhone} • ${profile.caregiverEmail}`
-                      : stage === 'SETUP_CONTACT'
-                      ? 'Listening…'
-                      : '—'}
-                  </span>
-                </div>
-              </div>
-
-              <div className="flex flex-col items-center gap-2 pb-1">
-                <div className="flex items-center gap-3">
-                  <button
-                    type="button"
-                    onClick={handleOrbTap}
-                    className={`w-16 h-16 rounded-full flex items-center justify-center transition-all ${
-                      voiceState === 'LISTENING'
-                        ? 'bg-emerald-500 text-slate-950 shadow-[0_0_30px_rgba(16,185,129,0.5)] animate-pulse'
-                        : 'bg-amber-400/20 text-amber-300 border border-amber-400/40'
-                    }`}
-                  >
-                    <Mic className="w-7 h-7" />
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => setShowTypeInput((p) => !p)}
-                    className="p-3 rounded-full bg-slate-800 text-slate-300 hover:text-amber-300 border border-slate-700"
-                    title="Type instead"
-                  >
-                    <Keyboard className="w-5 h-5" />
-                  </button>
-                </div>
-
-                <p className="text-xs text-center font-semibold text-emerald-300 min-h-[20px]">
-                  {liveCaption
-                    ? `“${liveCaption}”`
-                    : voiceState === 'SPEAKING'
-                    ? 'Tap mic anytime to interrupt & speak'
-                    : 'Speak in Hindi, English, or Marathi…'}
-                </p>
-
-                {liveCaption && (
-                  <button
-                    type="button"
-                    onClick={() => voiceEngine.flushNow()}
-                    className="px-3 py-1 rounded-full bg-amber-400 text-slate-950 font-black text-[11px]"
-                  >
-                    Confirm & Continue →
-                  </button>
-                )}
-
-                {showTypeInput && (
-                  <form onSubmit={handleTypedSubmit} className="w-full flex gap-2 mt-1">
-                    <input
-                      type="text"
-                      value={typedText}
-                      onChange={(e) => setTypedText(e.target.value)}
-                      placeholder="Type your answer…"
-                      className="flex-1 bg-slate-950 border border-amber-400/50 rounded-xl px-3 py-2 text-xs text-white focus:outline-none"
-                    />
-                    <button
-                      type="submit"
-                      className="px-3 py-2 rounded-xl bg-amber-400 text-slate-950 font-black text-xs"
-                    >
-                      <Send className="w-4 h-4" />
-                    </button>
-                  </form>
-                )}
-              </div>
-            </div>
+          {/* ---------- TAB 3: CARE PLAN, COURSES & HISTORY ---------- */}
+          {stage !== 'WELCOME' && activeTab === 'CARE_PLAN' && (
+            <CarePlanTab
+              profile={profile}
+              prescriptions={prescriptions}
+              alerts={alerts}
+              onEditSection={(sec) => void handleEditSectionFromCarePlan(sec)}
+              onRescanMedicine={(medId) => {
+                setReplacingMedId(medId);
+                void handleRetryEnrollScan();
+              }}
+              onExtendCourse={(medId, extraDays) => {
+                setPrescriptions((prev) =>
+                  prev.map((m) =>
+                    m.id === medId
+                      ? {
+                          ...m,
+                          courseDays: (m.courseDays || 7) + extraDays,
+                          pillsRemaining: (m.pillsRemaining || 7) + extraDays,
+                          status: 'PENDING',
+                        }
+                      : m
+                  )
+                );
+              }}
+              onDeleteMedicine={(medId) => {
+                setPrescriptions((prev) => prev.filter((m) => m.id !== medId));
+              }}
+              onClearAlerts={() => setAlerts([])}
+            />
           )}
 
-          {/* ---------- 3. CAMERA-FIRST GENERIC SCAN + CONFIRM/RETRY + DADA-JI NICKNAME ---------- */}
-          {(stage === 'SCAN_SHOW_STRIP' ||
-            stage === 'SCAN_CONFIRM_PILL' ||
-            stage === 'SCAN_NICKNAME' ||
-            stage === 'SCAN_ASK_TIME' ||
-            stage === 'SCAN_ASK_MORE') && (
-            <div className="flex-1 flex flex-col justify-between gap-2.5">
-              <div className="relative rounded-3xl overflow-hidden bg-slate-950 border-2 border-amber-400/60 aspect-[16/11] shadow-xl">
-                <video
-                  ref={bindVideoElement}
-                  autoPlay
-                  muted
-                  playsInline
-                  className={`w-full h-full object-cover ${cameraReady ? 'block' : 'hidden'}`}
-                />
-                {!cameraReady && (
-                  <div className="w-full h-full flex flex-col items-center justify-center text-slate-400 text-xs p-4 text-center">
-                    <Camera className="w-8 h-8 mb-2 text-amber-400" />
-                    <span>{cameraError || 'Opening camera…'}</span>
+          {/* ---------- TAB 2: VOICE SETUP & CAMERA ENROLLMENT ---------- */}
+          {stage !== 'WELCOME' && activeTab === 'SETUP' && (
+            <>
+              {(stage === 'SETUP_WHO' || stage === 'SETUP_CONDITION' || stage === 'SETUP_CONTACT') && (
+                <div className="flex-1 flex flex-col justify-between gap-3.5">
+                  {/* Step Pills (tap any to jump/retry that section!) */}
+                  <div className="flex items-center justify-center gap-1.5 text-[10px] font-black">
+                    {(
+                      [
+                        ['SETUP_WHO', '1. Who'],
+                        ['SETUP_CONDITION', '2. Health'],
+                        ['SETUP_CONTACT', '3. Contact'],
+                      ] as const
+                    ).map(([st, lbl]) => (
+                      <button
+                        key={st}
+                        type="button"
+                        onClick={() => setStage(st)}
+                        className={`px-2.5 py-1 rounded-full ${
+                          stage === st
+                            ? 'bg-amber-400 text-slate-950'
+                            : 'bg-slate-800 text-slate-400'
+                        }`}
+                      >
+                        {lbl}
+                      </button>
+                    ))}
                   </div>
-                )}
 
-                {/* Focus & Glare Coach Guide Box */}
-                <div
-                  className={`absolute inset-3 border-2 border-dashed rounded-2xl pointer-events-none flex items-end justify-center pb-2 transition-colors ${
-                    focusReady ? 'border-emerald-400' : 'border-amber-400/70'
-                  }`}
-                >
-                  <span
-                    className={`px-2.5 py-0.5 rounded-full text-[10px] font-black ${
-                      isScanning
-                        ? 'bg-amber-400 text-slate-950'
-                        : focusReady && stage === 'SCAN_SHOW_STRIP'
-                        ? 'bg-emerald-400 text-slate-950'
-                        : 'bg-slate-950/85 text-amber-200'
-                    }`}
-                  >
-                    {isScanning
-                      ? 'Reading Tiny Foil Print…'
-                      : stage === 'SCAN_SHOW_STRIP'
-                      ? focusCoachText
-                      : 'Strip Captured ✓'}
-                  </span>
-                </div>
+                  <div className="bg-slate-950 border border-amber-400/40 rounded-3xl p-4 shadow-lg space-y-1.5">
+                    <div className="flex items-center gap-2 text-amber-400 text-xs font-black uppercase">
+                      <Volume2 className="w-4 h-4" />
+                      <span>DrishtiDawa Home Nurse</span>
+                    </div>
+                    <p className="text-base font-bold text-white leading-snug">{aiMessage}</p>
+                  </div>
 
-                {stage === 'SCAN_SHOW_STRIP' && !isScanning && (
-                  <button
-                    type="button"
-                    onClick={() => void runCameraFirstEnrollScan('')}
-                    className="absolute top-3 right-3 px-3 py-1.5 rounded-full bg-amber-400 text-slate-950 font-black text-[11px] flex items-center gap-1 shadow-lg"
-                  >
-                    <ScanLine className="w-3.5 h-3.5" />
-                    <span>Scan Now</span>
-                  </button>
-                )}
-              </div>
-
-              {/* Scanned Pill Card + Explicit Confirm / Retry Controls */}
-              {pendingMedDraft && (
-                <div className="bg-slate-950 border border-emerald-500/50 rounded-2xl p-3 space-y-2">
-                  <div className="flex items-center gap-3">
-                    {pendingMedDraft.visualSignature?.thumbnailDataUrl && (
-                      <img
-                        src={pendingMedDraft.visualSignature.thumbnailDataUrl}
-                        alt={pendingMedDraft.name}
-                        className="w-16 h-12 rounded-xl object-cover border border-emerald-400/40 shrink-0"
-                      />
-                    )}
-                    <div className="text-xs min-w-0 flex-1">
-                      <div className="font-black text-emerald-300 truncate">
-                        {pendingMedDraft.name} {pendingMedDraft.dosage}
-                      </div>
-                      {pendingMedDraft.elderNickname && (
-                        <div className="text-[11px] font-bold text-amber-300 truncate">
-                          Hint: “{pendingMedDraft.elderNickname}”
-                        </div>
-                      )}
-                      <div className="text-slate-300 text-[11px] line-clamp-2">
-                        {pendingMedDraft.purpose}
-                      </div>
-                      {ocrEvidenceNote && (
-                        <div className="text-[10px] text-slate-400 truncate mt-0.5">
-                          {ocrEvidenceNote}
-                        </div>
-                      )}
+                  <div className="bg-slate-950/70 border border-slate-800 rounded-2xl p-3.5 space-y-2 text-xs">
+                    <div className="flex items-center justify-between">
+                      <span className="text-slate-400 flex items-center gap-1.5">
+                        <UserCheck className="w-3.5 h-3.5 text-amber-400" /> Setup by
+                      </span>
+                      <span className="font-bold text-white">
+                        {profile.caregiverName
+                          ? `${profile.caregiverName} → ${profile.patientRelation}`
+                          : 'Listening…'}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between border-t border-slate-800/80 pt-2">
+                      <span className="text-slate-400 flex items-center gap-1.5">
+                        <HeartPulse className="w-3.5 h-3.5 text-red-400" /> Condition
+                      </span>
+                      <span className="font-bold text-white text-right max-w-[190px] truncate">
+                        {profile.patientCondition || (stage === 'SETUP_CONDITION' ? 'Listening…' : '—')}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between border-t border-slate-800/80 pt-2">
+                      <span className="text-slate-400 flex items-center gap-1.5">
+                        <MessageSquare className="w-3.5 h-3.5 text-emerald-400" /> Contact
+                      </span>
+                      <span className="font-bold text-emerald-300 text-right max-w-[190px] truncate">
+                        {profile.caregiverPhone || profile.caregiverEmail
+                          ? `${profile.caregiverPhone} ${profile.caregiverEmail}`.trim()
+                          : stage === 'SETUP_CONTACT'
+                          ? 'Listening…'
+                          : '—'}
+                      </span>
                     </div>
                   </div>
 
-                  {/* Instant Confirm or Retry Scan Buttons */}
-                  {stage === 'SCAN_CONFIRM_PILL' && (
-                    <div className="flex items-center gap-2 pt-1">
+                  <div className="flex flex-col items-center gap-2 pb-1">
+                    <div className="flex items-center gap-3">
                       <button
                         type="button"
-                        onClick={() => void handleConfirmPillMoveToNickname()}
-                        disabled={pendingMedDraft.name === 'Unconfirmed Strip'}
-                        className="flex-1 py-1.5 rounded-xl bg-emerald-400 disabled:opacity-40 text-slate-950 font-black text-xs flex items-center justify-center gap-1"
+                        onClick={handleOrbTap}
+                        className={`w-15 h-15 p-4 rounded-full flex items-center justify-center transition-all ${
+                          voiceState === 'LISTENING'
+                            ? 'bg-emerald-500 text-slate-950 shadow-[0_0_28px_rgba(16,185,129,0.5)] animate-pulse'
+                            : 'bg-amber-400/20 text-amber-300 border border-amber-400/40'
+                        }`}
                       >
-                        <CheckCircle2 className="w-3.5 h-3.5" />
-                        <span>Yes, Correct</span>
+                        <Mic className="w-6 h-6" />
                       </button>
+
                       <button
                         type="button"
-                        onClick={() => void handleRetryEnrollScan()}
-                        className="flex-1 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-amber-300 border border-amber-400/40 font-black text-xs flex items-center justify-center gap-1"
+                        onClick={() => setShowTypeInput((p) => !p)}
+                        className="p-3 rounded-full bg-slate-800 text-slate-300 hover:text-amber-300 border border-slate-700"
+                        title="Type instead"
                       >
-                        <RefreshCw className="w-3.5 h-3.5" />
-                        <span>Retry Scan</span>
+                        <Keyboard className="w-5 h-5" />
                       </button>
+                    </div>
+
+                    <p className="text-xs text-center font-semibold text-emerald-300 min-h-[18px]">
+                      {liveCaption ? `“${liveCaption}”` : 'Speak in Hindi, English, or Marathi…'}
+                    </p>
+
+                    {liveCaption && (
+                      <button
+                        type="button"
+                        onClick={() => voiceEngine.flushNow()}
+                        className="px-3 py-1 rounded-full bg-amber-400 text-slate-950 font-black text-[11px]"
+                      >
+                        Confirm & Continue →
+                      </button>
+                    )}
+
+                    {showTypeInput && (
+                      <form onSubmit={handleTypedSubmit} className="w-full flex gap-2 mt-1">
+                        <input
+                          type="text"
+                          value={typedText}
+                          onChange={(e) => setTypedText(e.target.value)}
+                          placeholder="Type your answer…"
+                          className="flex-1 bg-slate-950 border border-amber-400/50 rounded-xl px-3 py-2 text-xs text-white focus:outline-none"
+                        />
+                        <button
+                          type="submit"
+                          className="px-3 py-2 rounded-xl bg-amber-400 text-slate-950 font-black text-xs"
+                        >
+                          <Send className="w-4 h-4" />
+                        </button>
+                      </form>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {(stage === 'SCAN_SHOW_STRIP' ||
+                stage === 'SCAN_CONFIRM_PILL' ||
+                stage === 'SCAN_NICKNAME' ||
+                stage === 'SCAN_DURATION' ||
+                stage === 'SCAN_ASK_TIME' ||
+                stage === 'SCAN_ASK_MORE') && (
+                <div className="flex-1 flex flex-col justify-between gap-2.5">
+                  <div className="relative rounded-3xl overflow-hidden bg-slate-950 border-2 border-amber-400/60 aspect-[16/10] shadow-xl">
+                    <video
+                      ref={bindVideoElement}
+                      autoPlay
+                      muted
+                      playsInline
+                      className={`w-full h-full object-cover ${cameraReady ? 'block' : 'hidden'}`}
+                    />
+                    {!cameraReady && (
+                      <div className="w-full h-full flex flex-col items-center justify-center text-slate-400 text-xs p-4 text-center">
+                        <Camera className="w-8 h-8 mb-2 text-amber-400" />
+                        <span>{cameraError || 'Opening camera…'}</span>
+                      </div>
+                    )}
+
+                    <div
+                      className={`absolute inset-3 border-2 border-dashed rounded-2xl pointer-events-none flex items-end justify-center pb-2 ${
+                        focusReady ? 'border-emerald-400' : 'border-amber-400/70'
+                      }`}
+                    >
+                      <span
+                        className={`px-2.5 py-0.5 rounded-full text-[10px] font-black ${
+                          isScanning
+                            ? 'bg-amber-400 text-slate-950'
+                            : focusReady && stage === 'SCAN_SHOW_STRIP'
+                            ? 'bg-emerald-400 text-slate-950'
+                            : 'bg-slate-950/85 text-amber-200'
+                        }`}
+                      >
+                        {isScanning
+                          ? 'Reading Tiny Foil Print…'
+                          : stage === 'SCAN_SHOW_STRIP'
+                          ? focusCoachText
+                          : 'Strip Captured ✓'}
+                      </span>
+                    </div>
+
+                    {stage === 'SCAN_SHOW_STRIP' && !isScanning && (
+                      <button
+                        type="button"
+                        onClick={() => void runCameraFirstEnrollScan('')}
+                        className="absolute top-3 right-3 px-3 py-1.5 rounded-full bg-amber-400 text-slate-950 font-black text-[11px] flex items-center gap-1 shadow-lg"
+                      >
+                        <ScanLine className="w-3.5 h-3.5" />
+                        <span>Scan Now</span>
+                      </button>
+                    )}
+                  </div>
+
+                  {pendingMedDraft && (
+                    <div className="bg-slate-950 border border-emerald-500/50 rounded-2xl p-3 space-y-2">
+                      <div className="flex items-center gap-3">
+                        {pendingMedDraft.visualSignature?.thumbnailDataUrl && (
+                          <img
+                            src={pendingMedDraft.visualSignature.thumbnailDataUrl}
+                            alt={pendingMedDraft.name}
+                            className="w-14 h-11 rounded-xl object-cover border border-emerald-400/40 shrink-0"
+                          />
+                        )}
+                        <div className="text-xs min-w-0 flex-1">
+                          <div className="font-black text-emerald-300 truncate">
+                            {pendingMedDraft.name} {pendingMedDraft.dosage}
+                          </div>
+                          {pendingMedDraft.elderNickname && (
+                            <div className="text-[11px] font-bold text-amber-300 truncate">
+                              Hint: “{pendingMedDraft.elderNickname}”
+                            </div>
+                          )}
+                          <div className="text-slate-300 text-[11px] line-clamp-1">
+                            {pendingMedDraft.purpose}
+                          </div>
+                          {ocrEvidenceNote && (
+                            <div className="text-[10px] text-slate-400 truncate">
+                              {ocrEvidenceNote}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+
+                      {stage === 'SCAN_CONFIRM_PILL' && (
+                        <div className="flex items-center gap-2 pt-1">
+                          <button
+                            type="button"
+                            onClick={() => void handleConfirmPillMoveToNickname()}
+                            disabled={pendingMedDraft.name === 'Unconfirmed Strip'}
+                            className="flex-1 py-1.5 rounded-xl bg-emerald-400 disabled:opacity-40 text-slate-950 font-black text-xs flex items-center justify-center gap-1"
+                          >
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                            <span>Yes, Correct</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleRetryEnrollScan()}
+                            className="flex-1 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-amber-300 border border-amber-400/40 font-black text-xs flex items-center justify-center gap-1"
+                          >
+                            <RefreshCw className="w-3.5 h-3.5" />
+                            <span>Retry Scan</span>
+                          </button>
+                        </div>
+                      )}
+
+                      {stage === 'SCAN_DURATION' && (
+                        <div className="grid grid-cols-4 gap-1.5 pt-1">
+                          {[
+                            [3, '3 Days'],
+                            [7, '1 Week'],
+                            [10, '10 Days'],
+                            [30, '1 Month'],
+                          ].map(([days, label]) => (
+                            <button
+                              key={String(days)}
+                              type="button"
+                              onClick={() => void handleSetCourseDuration(Number(days))}
+                              className="py-1.5 rounded-xl bg-slate-800 hover:bg-amber-400 hover:text-slate-950 text-amber-300 font-black text-[10px]"
+                            >
+                              {label}
+                            </button>
+                          ))}
+                        </div>
+                      )}
                     </div>
                   )}
+
+                  <div className="bg-slate-950 border border-slate-800 rounded-2xl p-3 space-y-1">
+                    <div className="text-[10px] font-black uppercase text-amber-400 flex items-center gap-1.5">
+                      <Volume2 className="w-3.5 h-3.5" /> DrishtiDawa Home Nurse
+                    </div>
+                    <p className="text-xs font-bold text-white leading-snug">{aiMessage}</p>
+                  </div>
+
+                  <div className="flex flex-col items-center gap-1.5">
+                    <div className="flex items-center gap-3">
+                      <button
+                        type="button"
+                        onClick={handleOrbTap}
+                        className={`p-3 rounded-full flex items-center justify-center ${
+                          voiceState === 'LISTENING'
+                            ? 'bg-emerald-500 text-slate-950 animate-pulse'
+                            : 'bg-amber-400/20 text-amber-300'
+                        }`}
+                      >
+                        <Mic className="w-5 h-5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setShowTypeInput((p) => !p)}
+                        className="p-2.5 rounded-full bg-slate-800 text-slate-300 hover:text-amber-300 border border-slate-700"
+                      >
+                        <Keyboard className="w-4 h-4" />
+                      </button>
+                    </div>
+
+                    <p className="text-[11px] text-emerald-300 font-semibold text-center min-h-[16px]">
+                      {liveCaption ? `“${liveCaption}”` : 'Speak naturally or use quick buttons above…'}
+                    </p>
+
+                    {showTypeInput && (
+                      <form onSubmit={handleTypedSubmit} className="w-full flex gap-2">
+                        <input
+                          type="text"
+                          value={typedText}
+                          onChange={(e) => setTypedText(e.target.value)}
+                          placeholder="Type pill name, nickname, duration, or time…"
+                          className="flex-1 bg-slate-950 border border-amber-400/50 rounded-xl px-3 py-1.5 text-xs text-white focus:outline-none"
+                        />
+                        <button
+                          type="submit"
+                          className="px-3 py-1.5 rounded-xl bg-amber-400 text-slate-950 font-black text-xs"
+                        >
+                          <Send className="w-4 h-4" />
+                        </button>
+                      </form>
+                    )}
+                  </div>
                 </div>
               )}
-
-              <div className="bg-slate-950 border border-slate-800 rounded-2xl p-3.5 space-y-1">
-                <div className="text-[10px] font-black uppercase text-amber-400 flex items-center gap-1.5">
-                  <Volume2 className="w-3.5 h-3.5" /> DrishtiDawa Home Nurse
-                </div>
-                <p className="text-xs sm:text-sm font-bold text-white leading-snug">{aiMessage}</p>
-              </div>
-
-              <div className="flex flex-col items-center gap-1.5 pb-1">
-                <div className="flex items-center gap-3">
-                  <button
-                    type="button"
-                    onClick={handleOrbTap}
-                    className={`w-13 h-13 p-3.5 rounded-full flex items-center justify-center ${
-                      voiceState === 'LISTENING'
-                        ? 'bg-emerald-500 text-slate-950 animate-pulse shadow-[0_0_25px_rgba(16,185,129,0.5)]'
-                        : 'bg-amber-400/20 text-amber-300'
-                    }`}
-                  >
-                    <Mic className="w-6 h-6" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setShowTypeInput((p) => !p)}
-                    className="p-2.5 rounded-full bg-slate-800 text-slate-300 hover:text-amber-300 border border-slate-700"
-                    title="Type instead"
-                  >
-                    <Keyboard className="w-4 h-4" />
-                  </button>
-                </div>
-
-                <p className="text-xs text-emerald-300 font-semibold text-center min-h-[18px]">
-                  {liveCaption
-                    ? `“${liveCaption}”`
-                    : stage === 'SCAN_CONFIRM_PILL'
-                    ? 'Say "Yes", "Retry", or tell me the pill name…'
-                    : stage === 'SCAN_NICKNAME'
-                    ? 'Say an easy hint for Dada-ji (or say "Skip")…'
-                    : 'Hold strip steady to auto-scan, or speak…'}
-                </p>
-
-                {showTypeInput && (
-                  <form onSubmit={handleTypedSubmit} className="w-full flex gap-2 mt-1">
-                    <input
-                      type="text"
-                      value={typedText}
-                      onChange={(e) => setTypedText(e.target.value)}
-                      placeholder={
-                        stage === 'SCAN_NICKNAME'
-                          ? 'e.g. Khane se pehle wali laal patti…'
-                          : 'Type pill name, Yes, Retry, or time…'
-                      }
-                      className="flex-1 bg-slate-950 border border-amber-400/50 rounded-xl px-3 py-2 text-xs text-white focus:outline-none"
-                    />
-                    <button
-                      type="submit"
-                      className="px-3 py-2 rounded-xl bg-amber-400 text-slate-950 font-black text-xs"
-                    >
-                      <Send className="w-4 h-4" />
-                    </button>
-                  </form>
-                )}
-              </div>
-            </div>
+            </>
           )}
 
-          {/* ---------- 4. ELDER BEDSIDE COMPANION (GRANDPA LIVE MODE) ---------- */}
-          {stage === 'PATIENT_HOME' && (
+          {/* ---------- TAB 1: GRANDPA / GRANDMA LIVE COMPANION ---------- */}
+          {stage !== 'WELCOME' && activeTab === 'COMPANION' && (
             <div className="flex-1 flex flex-col justify-between gap-2.5">
               <div
-                className={`rounded-3xl p-4 border-2 transition-all ${
+                className={`rounded-3xl p-3.5 border-2 transition-all ${
                   statusBannerTone === 'ALERT'
                     ? 'bg-red-600 text-white border-amber-300'
                     : statusBannerTone === 'SUCCESS'
@@ -1488,10 +1647,12 @@ export default function App() {
                     : 'bg-slate-950 text-white border-amber-400/50'
                 }`}
               >
-                <div className="flex items-center justify-between text-[11px] font-black uppercase opacity-85 mb-0.5">
+                <div className="flex items-center justify-between text-[10px] font-black uppercase opacity-85 mb-0.5">
                   <span className="flex items-center gap-1">
                     <Clock className="w-3.5 h-3.5" />{' '}
-                    {activeMed ? `${activeMed.scheduledTime} • ${activeMed.slot}` : 'Ready to Scan'}
+                    {activeMed
+                      ? `${activeMed.scheduledTime} • ${activeMed.courseDays || 7}d course`
+                      : 'Ready to Scan'}
                   </span>
                   <span>{Math.round(lastConfidence * 100)}% Clarity</span>
                 </div>
@@ -1505,7 +1666,7 @@ export default function App() {
                 <p className="text-xs font-bold mt-1 opacity-95 leading-snug">{aiMessage}</p>
               </div>
 
-              <div className="relative rounded-3xl overflow-hidden bg-slate-950 border-2 border-slate-700 aspect-[16/11]">
+              <div className="relative rounded-3xl overflow-hidden bg-slate-950 border-2 border-slate-700 aspect-[16/10]">
                 <video
                   ref={bindVideoElement}
                   autoPlay
@@ -1532,14 +1693,14 @@ export default function App() {
                   </div>
                 )}
 
-                <div className="absolute bottom-2.5 inset-x-3 flex items-center justify-between gap-1.5">
+                <div className="absolute bottom-2 inset-x-3 flex items-center justify-between gap-1.5">
                   <button
                     type="button"
                     onClick={() => void verifyMedicineInCamera(false)}
                     className="px-2.5 py-1 rounded-full bg-emerald-400 text-slate-950 text-[10px] font-black flex items-center gap-1"
                   >
                     <RefreshCw className={`w-3 h-3 ${isScanning ? 'animate-spin' : ''}`} />
-                    <span>{isScanning ? 'Reading…' : 'Verify / Retry Scan'}</span>
+                    <span>{isScanning ? 'Reading…' : 'Verify / Retry'}</span>
                   </button>
                   <button
                     type="button"
@@ -1577,42 +1738,7 @@ export default function App() {
                 >
                   {simNoisy ? 'Noisy room: ON (52%)' : 'Noisy room: OFF'}
                 </button>
-                <button
-                  type="button"
-                  onClick={() => void handleRetryEnrollScan()}
-                  className="px-2.5 py-1 rounded-full bg-slate-800 text-sky-300 border border-sky-400/30"
-                >
-                  + Add / Re-Scan Med
-                </button>
               </div>
-
-              {prescriptions.length > 0 && (
-                <div className="flex gap-2 overflow-x-auto pb-1">
-                  {prescriptions.map((med) => (
-                    <div
-                      key={med.id}
-                      onClick={() => setActiveMedId(med.id)}
-                      className={`shrink-0 w-40 p-2 rounded-2xl border text-xs cursor-pointer ${
-                        med.id === activeMed?.id
-                          ? 'bg-slate-950 border-amber-400'
-                          : 'bg-slate-950/60 border-slate-800'
-                      }`}
-                    >
-                      <div className="flex items-center justify-between gap-1">
-                        <span className="font-black text-white truncate">
-                          {med.elderNickname || med.name}
-                        </span>
-                        {med.status === 'TAKEN' && (
-                          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                        )}
-                      </div>
-                      <div className="text-[10px] text-amber-300 font-bold truncate">
-                        {med.scheduledTime} • {med.name}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
 
               {alerts.length > 0 && (
                 <div
@@ -1629,42 +1755,42 @@ export default function App() {
                     </span>
                     <span className="text-[10px] opacity-80 shrink-0">{alerts[0].timestamp}</span>
                   </div>
-                  <div className="flex items-center gap-2 pt-1">
+                  <div className="flex items-center gap-2 pt-0.5">
                     {alerts[0].whatsappDeepLink && (
                       <a
                         href={alerts[0].whatsappDeepLink}
                         target="_blank"
                         rel="noreferrer"
-                        className="px-2.5 py-1 rounded-lg bg-emerald-400 text-slate-950 font-black text-[10px] flex items-center gap-1"
+                        className="px-2 py-0.5 rounded bg-emerald-400 text-slate-950 font-black text-[10px] flex items-center gap-1"
                       >
-                        <ExternalLink className="w-3 h-3" /> WhatsApp {profile.caregiverName || 'Family'}
+                        <ExternalLink className="w-3 h-3" /> WhatsApp
                       </a>
                     )}
                     {alerts[0].emailFallbackLink && (
                       <a
                         href={alerts[0].emailFallbackLink}
-                        className="px-2.5 py-1 rounded-lg bg-slate-900 text-amber-300 border border-amber-400/40 font-bold text-[10px] flex items-center gap-1"
+                        className="px-2 py-0.5 rounded bg-slate-900 text-amber-300 border border-amber-400/40 font-bold text-[10px] flex items-center gap-1"
                       >
-                        <Mail className="w-3 h-3" /> Email Alert
+                        <Mail className="w-3 h-3" /> Email
                       </a>
                     )}
                   </div>
                 </div>
               )}
 
-              <div className="space-y-2">
-                <div className="flex items-center justify-between bg-slate-950 border border-slate-800 rounded-2xl px-4 py-2">
-                  <div className="flex items-center gap-3 min-w-0">
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between bg-slate-950 border border-slate-800 rounded-2xl px-3.5 py-2">
+                  <div className="flex items-center gap-2.5 min-w-0">
                     <button
                       type="button"
                       onClick={handleOrbTap}
-                      className={`w-10 h-10 rounded-full shrink-0 flex items-center justify-center ${
+                      className={`w-9 h-9 rounded-full shrink-0 flex items-center justify-center ${
                         voiceState === 'LISTENING'
                           ? 'bg-emerald-500 text-slate-950 animate-pulse'
                           : 'bg-amber-400/20 text-amber-300'
                       }`}
                     >
-                      <Mic className="w-5 h-5" />
+                      <Mic className="w-4 h-4" />
                     </button>
                     <div className="min-w-0">
                       <div className="text-xs font-black text-white">
@@ -1685,7 +1811,6 @@ export default function App() {
                     type="button"
                     onClick={() => setShowTypeInput((p) => !p)}
                     className="p-2 rounded-xl bg-slate-900 text-slate-300 hover:text-amber-300 border border-slate-800 shrink-0"
-                    title="Type instead"
                   >
                     <Keyboard className="w-4 h-4" />
                   </button>
@@ -1697,12 +1822,12 @@ export default function App() {
                       type="text"
                       value={typedText}
                       onChange={(e) => setTypedText(e.target.value)}
-                      placeholder='Type "Check", "Retry", "What is this?", or "Goli le liya"…'
-                      className="flex-1 bg-slate-950 border border-amber-400/50 rounded-xl px-3 py-2 text-xs text-white focus:outline-none"
+                      placeholder='Type "Check", "Retry", or "Goli le liya"…'
+                      className="flex-1 bg-slate-950 border border-amber-400/50 rounded-xl px-3 py-1.5 text-xs text-white focus:outline-none"
                     />
                     <button
                       type="submit"
-                      className="px-3 py-2 rounded-xl bg-amber-400 text-slate-950 font-black text-xs"
+                      className="px-3 py-1.5 rounded-xl bg-amber-400 text-slate-950 font-black text-xs"
                     >
                       <Send className="w-4 h-4" />
                     </button>
@@ -1712,6 +1837,55 @@ export default function App() {
             </div>
           )}
         </main>
+
+        {/* ==================== CLEAN 3-TAB BOTTOM NAVIGATION ==================== */}
+        {stage !== 'WELCOME' && (
+          <nav
+            aria-label="Primary 3-Tab Navigation"
+            className="grid grid-cols-3 border-t border-slate-800 bg-slate-950/95 px-2 py-2"
+          >
+            <button
+              type="button"
+              onClick={() => {
+                setActiveTab('COMPANION');
+                setStage('PATIENT_HOME');
+              }}
+              className={`flex flex-col items-center gap-0.5 py-1 rounded-xl text-[10px] font-black transition-colors ${
+                activeTab === 'COMPANION' ? 'text-amber-400 bg-amber-400/10' : 'text-slate-400'
+              }`}
+            >
+              <Eye className="w-4 h-4" />
+              <span>Companion</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setActiveTab('SETUP');
+                if (stage === 'PATIENT_HOME') {
+                  setStage(profile.caregiverName ? 'SCAN_SHOW_STRIP' : 'SETUP_WHO');
+                }
+              }}
+              className={`flex flex-col items-center gap-0.5 py-1 rounded-xl text-[10px] font-black transition-colors ${
+                activeTab === 'SETUP' ? 'text-amber-400 bg-amber-400/10' : 'text-slate-400'
+              }`}
+            >
+              <Sliders className="w-4 h-4" />
+              <span>Setup / Scan</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveTab('CARE_PLAN')}
+              className={`flex flex-col items-center gap-0.5 py-1 rounded-xl text-[10px] font-black transition-colors ${
+                activeTab === 'CARE_PLAN' ? 'text-amber-400 bg-amber-400/10' : 'text-slate-400'
+              }`}
+            >
+              <ClipboardList className="w-4 h-4" />
+              <span>Care Plan ({prescriptions.length})</span>
+            </button>
+          </nav>
+        )}
       </div>
     </div>
   );
