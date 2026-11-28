@@ -35,6 +35,8 @@ export class VoiceEngine {
   private lastConfidence = 0.91;
   private silenceTimer: ReturnType<typeof setTimeout> | null = null;
   private patienceMs = IS_IOS ? 1100 : 1250;
+  private lastStartAt = 0;
+  private fastFailStreak = 0;
 
   constructor() {
     if (typeof window !== 'undefined') {
@@ -131,6 +133,7 @@ export class VoiceEngine {
 
     this.recognition.onstart = () => {
       this.isListening = true;
+      this.lastStartAt = Date.now();
       if (!this.isSpeaking) {
         this.onStatusCallback?.('LISTENING', 'Listening live — speak now');
       }
@@ -139,6 +142,7 @@ export class VoiceEngine {
     this.recognition.onresult = (event: any) => {
       // Discard acoustic echo while AI is speaking
       if (this.isSpeaking) return;
+      this.fastFailStreak = 0;
 
       let newInterim = '';
       for (let i = event.resultIndex; i < event.results.length; ++i) {
@@ -171,6 +175,11 @@ export class VoiceEngine {
 
     this.recognition.onerror = (event: any) => {
       const err = event?.error || 'unknown';
+      if (err === 'network') {
+        this.onStatusCallback?.('IDLE', 'Speech service unreachable (needs internet) — use Type mode');
+      } else if (err === 'audio-capture') {
+        this.onStatusCallback?.('IDLE', 'No microphone found — use Type mode');
+      }
       if (err === 'not-allowed' || err === 'service-not-allowed') {
         this.shouldKeepListening = false;
         this.isListening = false;
@@ -186,7 +195,9 @@ export class VoiceEngine {
       }
 
       if (this.shouldKeepListening && !this.isSpeaking) {
-        // Immediate restart (40ms) eliminates the 3–6 second dead-air gap!
+        // Fast restart (40ms) removes dead air, with exponential backoff on repeated fast failures.
+        this.fastFailStreak = Date.now() - this.lastStartAt < 1000 ? this.fastFailStreak + 1 : 0;
+        const restartDelay = this.fastFailStreak > 2 ? Math.min(5000, 500 * this.fastFailStreak) : 40;
         setTimeout(() => {
           if (this.shouldKeepListening && !this.isSpeaking && !this.isListening) {
             try {
@@ -196,7 +207,7 @@ export class VoiceEngine {
               // Ignore rapid restart race
             }
           }
-        }, 40);
+        }, restartDelay);
       } else if (!this.isSpeaking) {
         this.onStatusCallback?.('IDLE');
       }
@@ -369,8 +380,19 @@ export class VoiceEngine {
         utterance.onerror = finish;
         window.speechSynthesis.speak(utterance);
 
+        // Watchdog: only force-finish if TTS is genuinely stuck. Never open the mic mid-sentence.
+        const startedAt = Date.now();
         const fallbackMs = Math.max(2500, Math.min(12000, text.length * 75));
-        setTimeout(finish, fallbackMs);
+        const watchdog = () => {
+          if (resolved) return;
+          const stuck = Date.now() - startedAt > 45000;
+          if (!stuck && window.speechSynthesis.speaking) {
+            setTimeout(watchdog, 1500);
+            return;
+          }
+          finish();
+        };
+        setTimeout(watchdog, fallbackMs);
       } catch {
         finish();
       }

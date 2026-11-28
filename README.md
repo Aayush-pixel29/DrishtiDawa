@@ -1,16 +1,15 @@
-# DrishtiDawa (दृष्टि-दवा) — Zero-Touch Voice & Camera Medication Companion for India
+# DrishtiDawa (दृष्टि-दवा) — Voice-First & Camera Medication Companion for India
 
-**DrishtiDawa** is a voice-first, zero-touch bedside medication and symptom companion built for elderly post-stroke survivors, upper-limb amputees, Parkinson's tremor patients, and their working family caregivers across India.
+**DrishtiDawa** is a mobile-first, voice-driven medication and symptom companion designed for elderly post-stroke survivors, hand-disabled patients, and their working family caregivers in India.
 
 - **Theme**: **Healthcare Access** (overlapping with **Everyday Access for All**)
-- **100% Free, Zero-API-Key Execution**: Runs immediately out-of-the-box with `docker compose up` on port `3000` (`http://localhost:3000`) with **zero secret keys** and **no `.env` file required**.
-- **Selectable-Text Pitch Deck PDF Included**: Open `http://localhost:3000/pitch-deck.html` inside the running app and click **"Save / Print as Selectable-Text PDF"** to export a 100% real-text PDF covering all 4 mandatory Round 2 rubric sections.
+- **Zero-Key Startup**: Runs directly via `docker compose up --build` on port `3000` (`http://localhost:3000`) with **zero secret keys** and **no `.env` file required**.
+- **Live HTTPS Link (Firebase Hosting)**: **https://drishti-dawa-app.web.app**
+- **Selectable-Text Pitch Deck PDF**: **http://localhost:3000/pitch-deck.html** (and **https://drishti-dawa-app.web.app/pitch-deck.html**)
 
 ---
 
-## 1. Friend & Judge 1-Command Verification (`docker compose up`)
-
-Clone this public repository into any clean folder and run:
+## 1. One-Command Verification (`docker compose up`)
 
 ```bash
 git clone https://github.com/Aayush-pixel29/DrishtiDawa.git
@@ -18,67 +17,54 @@ cd DrishtiDawa
 docker compose up --build
 ```
 
-Then open **http://localhost:3000** in Chrome or Edge.
-- No login wall, no `.env` file required, and no external API keys needed.
-- Optional environment variable template is provided in `.env.example` (`VITE_GEMINI_API_KEY=optional_gemini_key_here`). When unset, DrishtiDawa runs **100% locally** using the Browser Web Speech API (`hi-IN`, `mr-IN`, `en-IN`), Web Audio API Multi-Tone Acoustic Chimes, HTML5 Canvas HSV Spatial Color-Zone + Laplacian Blur/Luminance detection, and **Tesseract.js v7** WebAssembly OCR.
+Open **http://localhost:3000** in Chrome or Edge.
+- **No login wall** and **no `.env` file required**.
+- **No webcam required to evaluate**: When no camera is available, DrishtiDawa displays a built-in simulated tabletop strip frame so judges can still test scanning and verification.
 
-### Run Locally Without Docker (Node.js 18+)
+### Run Locally (Node.js 20+)
 ```bash
-npm install
+npm ci
 npm run dev
 ```
 
 ---
 
-## 2. Visual End-to-End Voice & Vision Clinical Architecture
+## 2. How the Running App Works (Exact End-to-End Flow)
 
-```mermaid
-flowchart TD
-    A["1. Proactive 2:00 PM Wake-Up (WAKE_ALERT)"] -->|"Loud Another-Room Multi-Tone Chime + TTS in Hindi/Marathi/Hinglish"| B["Auto-Opens Microphone Without Screen Tap"]
-    B --> C["2. Hands-Free Patient Speech (hi-IN / mr-IN / en-IN)"]
-    C --> D{"Voice Confidence >= 0.70?"}
-    D -->|"No (<70% Fan Noise / Slurred Speech)"| E["ZERO-GUESS SAFETY LOCK (CONFIRM_YES_NO)"]
-    E -->|"Never guesses drug name • Speaks RETRY / Strict Yes-No Prompt"| F["Caregiver Warning Sent to WhatsApp & Email"]
-    D -->|"Yes (>=70%)"| G["Prescription-Locked Levenshtein Phonetic Matcher"]
-    G -->|"IDENTIFY_PILL: 'Table par konsi goli leni hai?'"| H["3. Tabletop Strip Vision (SCANNING_TABLE)"]
-    H --> I["Canvas HSV Color-Zone (Left/Center/Right) + Blur/Luminance Guard + Tesseract.js v7 OCR"]
-    I --> J["Draws Thick Green Box on Blue Strip (Left) & Speaks: 'Pick up the blue strip on the left side. Take 1 tablet of Amlodipine 5 mg with water.'"]
-    G -->|"TAKEN_WITH_SYMPTOM: 'Goli le liya, par thoda chakkar aa raha hai'"| K["4. Dose + Side-Effect Logged (FAMILY_ALERT_SENT)"]
-    K --> L["Marks 2:00 PM Amlodipine 5 mg TAKEN in Green + Logs 'Dizziness' + Dispatches Live WhatsApp & Fallback Email Alert to Son"]
-```
-
----
-
-## 3. The Winning 3-Step Voice Core Flow (Try It Live at `http://localhost:3000`)
-
-1. **Step 1 — Proactive Wake-Up (`WAKE_ALERT`)**:
-   - Click **"Step 1: Trigger 2:00 PM Wake-Up Alarm"** in the bottom toolbar.
-   - A high-decibel multi-tone chime rings (audible even if the elder is in another room), the banner flashes bright yellow (`TIME FOR MEDICINE — 2:00 PM`), and the app speaks aloud:
-     > *"Namaste Baba, it is 2 PM. Your lunch is done, so it is time for your blood pressure tablet. Just ask me which strip on the table you should take."*
-   - Immediately after speaking, the microphone switches to active listening without any screen touch.
-
-2. **Step 2 — Hands-Free Foil Strip Identification (`SCANNING_TABLE` → `CONFIRM_YES_NO`)**:
-   - Speak aloud in Hindi, Marathi, or Hinglish: ***"Table par konsi goli leni hai?"*** (or click **"Step 2"** in the toolbar).
-   - The vision engine checks frame brightness & sharpness, scans the 3 foil strips on the table (`Amlodipine 5 mg` Blue Strip on the Left, `Metformin 500 mg` White Strip in the Center, `EcoSprin 75 mg` Red Strip on the Right), draws a thick green bounding box around the Blue Strip, and speaks aloud:
-     > *"Pick up the blue strip on the left side. Take one tablet of Amlodipine 5 mg with water."*
-
-3. **Step 3 — Combined Dose Confirmation & Urgent Dizziness Alert (`FAMILY_ALERT_SENT`)**:
-   - Speak aloud: ***"Goli le liya, par thoda chakkar aa raha hai"*** (or click **"Step 3"** in the toolbar).
-   - DrishtiDawa updates the 2:00 PM dose badge to **TAKEN** in green, logs **"Dizziness (Chakkar)"** under patient symptoms, speaks a comforting instruction to sit back and rest, and immediately pops up the live Caregiver WhatsApp & Email escalation card:
-     > *"2:04 PM Alert: Baba took Amlodipine 5 mg, but reported feeling dizzy"* (with 1-click **Send Real WhatsApp (`wa.me`)** and **Escalate via Email (`mailto:`)** buttons).
-
-4. **Zero-Guess Safety Rule (`< 0.70` Confidence Lock)**:
-   - Click **"Noisy Room (<70% Conf)"** or **"Slurred Speech Lock"** in the bottom toolbar and speak.
-   - When speech or camera confidence drops below `0.70`, DrishtiDawa **never guesses a medicine name**—it flashes a `RETRY` / `STRICT YES-NO LOCK` banner, asks for an explicit Yes/No confirmation aloud, and logs a safety alert for the caregiver.
+1. **Welcome (`WELCOME`)**:
+   - Tap **"Tap to Begin"** once to arm browser audio and microphone permissions (browser security requires one initial user gesture).
+2. **Voice-Guided Caregiver Setup (`SETUP_WHO` → `SETUP_CONDITION` → `SETUP_CONTACT`)**:
+   - Auto-detects **English, Hindi/Hinglish, and Marathi** mid-conversation and responds in the matching language.
+   - Uses 5-alternative contextual medical scoring (`medicalVocabulary.ts`) + phonetic rescue (e.g., `"palace is"` → `Paralysis`) and a Wispr-style transcript cleaner for spoken phone numbers and Gmail addresses.
+   - Includes a **5% fallback keyboard icon** so users can type if microphone permissions are unavailable.
+3. **Camera-First Generic Medicine Enrollment (`SCAN_SHOW_STRIP` → `SCAN_ASK_TIME` → `SCAN_ASK_MORE`)**:
+   - Captures a **4-frame sharpest burst** (`ocrEngine.ts`), crops to the guide box, stretches contrast, auto-inverts dark foil print, and reads the label with a persistent **Tesseract.js v7** worker.
+   - Identifies generic salts and **WHO INN drug naming stems** (`drugIntelligence.ts`) on **any** medicine strip (no hardcoded brand lock-in), explains the medicine's purpose and safety note aloud, and asks for the daily schedule.
+4. **Bedside Patient Companion (`PATIENT_HOME`)**:
+   - **Real Clock-Driven Reminders** (`scheduler.ts`) + **Screen Wake Lock** keep the bedside view ready and chime at each scheduled time once armed (with a **"Simulate wake-up"** pill for instant judge testing).
+   - **Strict `< 0.70` Zero-Guess Safety Rule**:
+     - Colour-only strip matches without readable label text never auto-confirm (capped at `<= 0.65` confidence and gated behind a strict **Yes / No** confirmation loop).
+     - A **"Noisy room"** toggle forces speech confidence to `52%` so evaluators can verify the `< 0.70` safety lock live.
+     - Wrong-pill salt or strip-colour conflicts trigger an urgent red **STOP** warning and alert the caregiver.
+   - **Caregiver Alerts**: Logs dose confirmations and urgent symptoms (`"chakkar"`, `"dizzy"`, `"pain"`) and surfaces one-tap **WhatsApp (`wa.me`)** and **Email (`mailto:`)** escalation cards.
 
 ---
 
-## 4. Codebase Architecture (`src/`)
+## 3. Honest Technical & Operational Notes
 
-- `src/data/prescriptions.ts`: Preloaded Indian prescription JSON (`Metformin 500 mg` White Strip 9:00 AM, `Amlodipine 5 mg` Blue Strip 2:00 PM, `EcoSprin 75 mg` Red Strip 9:00 PM) with Hindi/Marathi/Hinglish spoken aliases.
-- `src/engines/voiceEngine.ts`: Web Speech API (`SpeechRecognition` + `speechSynthesis` TTS) + Web Audio API high-decibel Another-Room multi-tone chime + Noisy Room & Slurred Speech confidence simulators.
-- `src/engines/phoneticMatcher.ts`: Custom Levenshtein fuzzy matcher & compound Hinglish/Marathi intent parser (`IDENTIFY_PILL`, `CONFIRM_TAKEN`, `TAKEN_WITH_SYMPTOM`, `REPORT_SYMPTOM`, `YES`, `NO`, `REPEAT_LOUDER`) strictly locked to the active prescription list.
-- `src/engines/visionScanner.ts`: Live webcam capture + built-in sample tabletop canvas renderer + Laplacian sharpness/brightness quality guard + HSV spatial color-zone detector + Tesseract.js v7 WebAssembly OCR.
-- `src/engines/stateMachine.ts`: Strict 5-state clinical workflow (`IDLE` → `WAKE_ALERT` → `SCANNING_TABLE` → `CONFIRM_YES_NO` → `FAMILY_ALERT_SENT`), Zero-Guess Safety Rule (`< 0.70`), and real WhatsApp (`wa.me`) / Email (`mailto:`) link builders.
-- `src/components/CaregiverGuideModal.tsx`: Step-by-step bedside tabletop placement guide and caregiver contact setup wizard for working sons/daughters.
-- `public/pitch-deck.html`: 6-slide selectable-text Pitch Deck HTML-to-PDF generator covering Problem/Solution, Target Users (15–20M patients + 20M caregivers), Dependencies & Zero-Key Fallback, and 90-Day Pilot Launch Plan.
+- **Zero API Keys Required (Not Offline-Only)**: No secret keys are needed to boot or run. Note that Chrome's Web Speech API routes speech recognition through the browser/OS speech service (requiring internet), and Tesseract.js loads its WASM/language data on first run.
+- **Browser Bedside Constraint**: Because this is a web app (not a native OS daemon), "zero-touch" bedside reminders require one initial tap by the caregiver to arm audio/mic and leaving the browser tab open (kept awake via the Screen Wake Lock API where supported).
+- **WhatsApp / Email Escalation**: In Zero-Key Mode without a paid WhatsApp Business API backend, caregiver alerts generate pre-filled `wa.me` and `mailto:` escalation links.
+
+---
+
+## 4. Key Source Modules (`src/`)
+
+- `src/App.tsx`: Clean mobile-phone-framed UI, 4-stage voice flow, real clock scheduler + Wake Lock, and zero-guess safety gating.
+- `src/engines/ocrEngine.ts`: Persistent Tesseract.js v7 worker, 4-frame Laplacian sharpest burst capture, ROI crop, contrast stretch, and dark-foil auto-invert.
+- `src/engines/drugIntelligence.ts`: Generic composition parser, 100+ generic salt vocabulary, WHO INN stem classifier, and optional key-less NIH RxNav spelling check.
+- `src/engines/wrongPillVerifier.ts`: Salt/brand + circular HSV mismatch verifier with strict `< 0.70` tentative Yes/No fallback when print is unreadable.
+- `src/engines/voiceEngine.ts`: Low-latency turn-taking speech engine with exponential backoff, TTS watchdog, iOS Safari adaptation, and 5-best alternative scoring.
+- `src/engines/medicalVocabulary.ts` & `src/engines/voiceSetupParser.ts`: Phonetic medical term rescue, filler/self-repair cleanup, and spoken phone/Gmail parsing.
+- `src/engines/scheduler.ts`: Clock-driven dose reminder scheduler (`parseClockTime` + `startMedicineScheduler`).
+- `src/engines/nurseConversation.ts`: Trilingual (`en-IN`, `hi-IN`, `mr-IN`) Home Nurse dialogue engine.

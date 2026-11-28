@@ -6,4 +6,12 @@ services:
     container_name: drishti-dawa-companion
     ports:
       - "3000:3000"
+    init: true
     restart: unless-stopped
+    # Intentionally NO env_file: the app must boot with no .env present.
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:3000/ >/dev/null 2>&1 || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 5s

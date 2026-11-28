@@ -43,6 +43,7 @@ import {
 } from './engines/medicalVocabulary';
 import { verifyHeldStripAgainstTarget } from './engines/wrongPillVerifier';
 import { renderSampleTabletopToCanvas } from './engines/visionScanner';
+import { startMedicineScheduler } from './engines/scheduler';
 import {
   parseCaregiverTeachSpeech,
   extractVisualSignatureFromCanvas,
@@ -138,6 +139,10 @@ export default function App() {
   const pendingMedRef = useRef<PrescriptionItem | null>(pendingMedDraft);
   const prescriptionsRef = useRef<PrescriptionItem[]>(prescriptions);
   const activeMedIdRef = useRef<string>(activeMedId);
+  const pendingConfirmRef = useRef<{ medId: string } | null>(null);
+  const simNoisyRef = useRef<boolean>(false);
+  const [simNoisy, setSimNoisy] = useState<boolean>(false);
+  const [sampleDataUrl, setSampleDataUrl] = useState<string>('');
 
   // Pre-warm Tesseract.js v7 worker once in background so first scan is fast!
   useEffect(() => {
@@ -222,6 +227,11 @@ export default function App() {
       setCameraError('Camera unavailable — allow camera permission');
       if (canvasRef.current) {
         renderSampleTabletopToCanvas(canvasRef.current, false, 'BLUE_LEFT_2PM');
+        try {
+          setSampleDataUrl(canvasRef.current.toDataURL('image/png'));
+        } catch {
+          // ignore
+        }
       }
     }
   }, []);
@@ -376,7 +386,7 @@ export default function App() {
         let id = identifyFromLabel(ocrRes.text);
         id = await refineUnknownSaltsOnline(id);
         setIsScanning(false);
-        setLastConfidence(Math.max(0.7, id.confidence));
+        setLastConfidence(id.confidence);
 
         const desc = describeIdentification(id, lang);
         if (!desc) {
@@ -416,16 +426,27 @@ export default function App() {
         return;
       }
 
+      if (!passesZeroGuessSafety(verdict.confidence)) {
+        // Zero-guess: below 0.70 we never confirm. Ask a binary Yes/No and wait.
+        pendingConfirmRef.current = { medId: target.id };
+        setStatusBannerTone('ALERT');
+        await say(verdict.verdictSpeech, lang);
+        return;
+      }
+      pendingConfirmRef.current = null;
       setStatusBannerTone('SUCCESS');
       await say(verdict.verdictSpeech, lang);
     },
     [dispatchCaregiverAlert, grabBestFrame, say]
   );
 
-  const triggerScheduledReminder = useCallback(async () => {
+  const triggerScheduledReminder = useCallback(async (medId?: string) => {
     const p = profileRef.current;
     const meds = prescriptionsRef.current;
-    const med = meds.find((m) => m.status === 'PENDING') || meds[0];
+    const med =
+      (medId ? meds.find((m) => m.id === medId) : undefined) ||
+      meds.find((m) => m.status === 'PENDING') ||
+      meds[0];
     if (!med) {
       setStage('SCAN_SHOW_STRIP');
       await say(nurseSay(langRef.current, 'ASK_SCAN_STRIP', { caregiverName: p.caregiverName, patientRelation: p.patientRelation }));
@@ -598,16 +619,20 @@ export default function App() {
 
         if (parsed.intent === 'TAKEN_WITH_SYMPTOM' && currentTarget) {
           const med = parsed.matchedPrescription || currentTarget;
-          setPrescriptions((prev) =>
-            prev.map((m) => (m.id === med.id ? { ...m, status: 'TAKEN' } : m))
-          );
+          // Symptom alerts always go out, but the dose is only logged TAKEN if speech clarity >= 0.70.
+          const marked = passesZeroGuessSafety(confidence);
+          if (marked) {
+            setPrescriptions((prev) =>
+              prev.map((m) => (m.id === med.id ? { ...m, status: 'TAKEN' } : m))
+            );
+          }
           setStatusBannerTone('ALERT');
           voiceEngine.playChime(true);
           const cg = p.caregiverName || 'your family';
           await say(
             detectedLang === 'hi-IN'
-              ? `मैंने ${med.name} दर्ज कर ली है, और ${cg} को आपकी तकलीफ़ के बारे में तुरंत अलर्ट भेज दिया है। कृपया बैठकर आराम कीजिए।`
-              : `I have marked ${med.name} as taken and sent an urgent alert to ${cg} about your ${parsed.matchedSymptom || 'discomfort'}. Please sit down and rest.`,
+              ? `${marked ? `मैंने ${med.name} दर्ज कर ली है, और` : 'मुझे साफ़ सुनाई नहीं दिया कि आपने गोली ली या नहीं, इसलिए मैंने दर्ज नहीं की। मैंने'} ${cg} को आपकी तकलीफ़ के बारे में तुरंत अलर्ट भेज दिया है। कृपया बैठकर आराम कीजिए।`
+              : `${marked ? `I have marked ${med.name} as taken and` : 'I could not hear clearly whether you took your tablet, so I have not marked it. I have'} sent an urgent alert to ${cg} about your ${parsed.matchedSymptom || 'discomfort'}. Please sit down and rest.`,
             detectedLang
           );
           dispatchCaregiverAlert(
@@ -649,7 +674,31 @@ export default function App() {
           return;
         }
 
-        if ((parsed.intent === 'CONFIRM_TAKEN' || parsed.intent === 'YES') && currentTarget) {
+        if (parsed.intent === 'YES') {
+          const pending = pendingConfirmRef.current;
+          pendingConfirmRef.current = null;
+          const pm = pending ? prescriptionsRef.current.find((m) => m.id === pending.medId) : null;
+          setStatusBannerTone('VERIFY');
+          if (pm) {
+            await say(
+              detectedLang === 'hi-IN'
+                ? `ठीक है। ${pm.name} ${pm.dosage} की एक गोली पानी के साथ लीजिए, और लेने के बाद "गोली ले ली" बोलिए।`
+                : `Okay. Take one tablet of ${pm.name} ${pm.dosage} with water, then say "I took it".`,
+              detectedLang
+            );
+          } else {
+            await say(
+              detectedLang === 'hi-IN'
+                ? 'क्या आपने गोली ले ली? अगर हाँ, तो साफ़ बोलिए "गोली ले ली"।'
+                : 'Did you take your tablet? If so, please say clearly: "I took it".',
+              detectedLang
+            );
+          }
+          return;
+        }
+
+        if (parsed.intent === 'CONFIRM_TAKEN' && currentTarget) {
+          pendingConfirmRef.current = null;
           const med = parsed.matchedPrescription || currentTarget;
           setPrescriptions((prev) =>
             prev.map((m) => (m.id === med.id ? { ...m, status: 'TAKEN' } : m))
@@ -684,6 +733,7 @@ export default function App() {
         }
 
         if (parsed.intent === 'NO') {
+          pendingConfirmRef.current = null;
           setStatusBannerTone('ALERT');
           await say(
             detectedLang === 'hi-IN'
@@ -709,13 +759,43 @@ export default function App() {
     voiceEngine.onResult((p: VoiceRecognitionEventPayload) => {
       setLiveCaption(p.transcript);
       if (p.isFinal) {
-        void processUserUtterance(p.transcript, p.confidence);
+        void processUserUtterance(p.transcript, simNoisyRef.current ? 0.52 : p.confidence);
       }
     });
     voiceEngine.onStatusChange((st) => {
       setVoiceState(st);
     });
   }, [processUserUtterance]);
+
+  // Real clock-driven wake-up + keep bedside screen awake once armed in Patient Mode.
+  useEffect(() => {
+    if (stage !== 'PATIENT_HOME') return;
+    const stop = startMedicineScheduler({
+      getMeds: () => prescriptionsRef.current,
+      onDue: (med) => {
+        void triggerScheduledReminder(med.id);
+      },
+    });
+    let lock: any = null;
+    try {
+      (navigator as any).wakeLock
+        ?.request('screen')
+        .then((l: any) => {
+          lock = l;
+        })
+        .catch(() => {});
+    } catch {
+      // Wake Lock unsupported
+    }
+    return () => {
+      stop();
+      try {
+        lock?.release?.();
+      } catch {
+        // ignore
+      }
+    };
+  }, [stage, triggerScheduledReminder]);
 
   const handleStartVoiceSetup = async () => {
     setStage('SETUP_WHO');
@@ -1155,10 +1235,22 @@ export default function App() {
                   playsInline
                   className={`w-full h-full object-cover ${cameraReady ? 'block' : 'hidden'}`}
                 />
-                {!cameraReady && (
+                {!cameraReady && sampleDataUrl && (
+                  <img
+                    src={sampleDataUrl}
+                    alt="Simulated tabletop with three medicine strips"
+                    className="w-full h-full object-cover"
+                  />
+                )}
+                {!cameraReady && !sampleDataUrl && (
                   <div className="w-full h-full flex flex-col items-center justify-center text-slate-400 text-xs">
                     <Camera className="w-8 h-8 mb-1 text-amber-400" />
                     <span>{cameraError || 'Camera Ready'}</span>
+                  </div>
+                )}
+                {!cameraReady && sampleDataUrl && (
+                  <div className="absolute top-2 inset-x-3 text-center text-[10px] font-black text-slate-950 bg-amber-400 rounded-full px-2 py-0.5">
+                    No webcam — simulated tabletop in use
                   </div>
                 )}
 
@@ -1178,6 +1270,37 @@ export default function App() {
                     What Is This Pill?
                   </button>
                 </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 text-[10px] font-black">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const ms = prescriptionsRef.current;
+                    const m = ms.find((x) => x.status === 'PENDING') || ms[0];
+                    void triggerScheduledReminder(m?.id);
+                  }}
+                  className="px-2.5 py-1 rounded-full bg-amber-400 text-slate-950"
+                >
+                  ▶ Simulate wake-up
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    simNoisyRef.current = !simNoisyRef.current;
+                    setSimNoisy(simNoisyRef.current);
+                  }}
+                  className={`px-2.5 py-1 rounded-full border ${
+                    simNoisy
+                      ? 'bg-red-600 text-white border-amber-300'
+                      : 'bg-slate-950 text-amber-300 border-amber-400/40'
+                  }`}
+                >
+                  {simNoisy ? 'Noisy room: ON (52% conf)' : 'Noisy room: OFF'}
+                </button>
+                <span className="px-2 py-1 rounded-full bg-slate-900 text-slate-400 border border-slate-700">
+                  Zero-key mode: browser speech + local OCR
+                </span>
               </div>
 
               {prescriptions.length > 0 && (

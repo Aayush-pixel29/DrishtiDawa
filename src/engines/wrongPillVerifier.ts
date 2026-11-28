@@ -131,6 +131,12 @@ export async function verifyHeldStripAgainstTarget(
   }
 
   const truthDesc = describeIdentification(identification, lang);
+  // Label unreadable + colour matches != verified. Colour alone must never confirm a medicine.
+  const labelUnread = labelComparison === 'UNKNOWN';
+  const tentative =
+    lang === 'hi-IN'
+      ? `मुझे ${liveVisual.visualSignature.dominantColorLabel} रंग की पट्टी दिख रही है जो आपकी ${target.name} ${target.dosage} (${target.stripLabel}) जैसी है, लेकिन नाम साफ़ पढ़ नहीं पा रही। मैं अंदाज़े से पुष्टि नहीं करूँगी। क्या यह आपकी ${target.stripLabel} है? कृपया हाँ या ना बोलिए।`
+      : `I can see a ${liveVisual.visualSignature.dominantColorLabel} strip that matches the colour of your ${target.name} ${target.dosage}, but I cannot read the printed name, so I will not confirm it. Is this your ${target.stripLabel}? Please say Yes or No.`;
   const speech =
     lang === 'hi-IN'
       ? `बिल्कुल सही! यह ${target.name} ${target.dosage} (${target.stripLabel}) है। ${truthDesc ? truthDesc + ' ' : ''}${target.doseInstruction || 'पानी के साथ 1 गोली ले सकते हैं।'} लेने के बाद बताइएगा, या कोई तकलीफ़ हो तो तुरंत बोलिएगा।`
@@ -144,7 +150,9 @@ export async function verifyHeldStripAgainstTarget(
     identification,
     matchedPrescription: target,
     hsvDistance,
-    confidence: Math.max(0.88, identification.confidence),
-    verdictSpeech: speech,
+    confidence: labelUnread
+      ? Math.min(0.65, identification.confidence || 0.65)
+      : Math.max(0.88, identification.confidence),
+    verdictSpeech: labelUnread ? tentative : speech,
   };
 }

@@ -3,3 +3,6 @@ dist
 .git
 .env
 *.log
+.firebase
+.env.*
+!.env.example

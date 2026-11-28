@@ -59,7 +59,7 @@ export const INITIAL_PRESCRIPTIONS: PrescriptionItem[] = [
     status: 'PENDING',
     purpose: 'Blood Pressure (BP) Control',
     doseInstruction: '1 tablet after lunch with water',
-    aliases: ['bp', 'blood pressure', 'neeli', 'blue', 'dupar', 'dophar', 'tablet', 'goli', 'amlodipine', 'amlong'],
+    aliases: ['bp', 'blood pressure', 'neeli', 'blue', 'nili', 'neeli patti', 'bp goli', 'dupar', 'dophar', 'amlodipine', 'amlong'],
     ocrKeywords: ['AMLODIPINE', '5MG', '5 MG', 'BP', 'AMLONG'],
     spokenHintHiEn: 'Dophar ki Neeli (Blue) Amlodipine 5mg BP ki goli',
     spokenHintMrEn: 'Duparchi Nili (Blue) Amlodipine 5mg BP chi goli',
