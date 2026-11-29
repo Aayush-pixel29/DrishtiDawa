@@ -105,15 +105,36 @@ export async function dispatchLiveMobilePush(
   profile: CaregiverProfile,
   alert: WhatsAppAlertMessage
 ): Promise<boolean> {
-  // 1. Browser / PWA OS Notification
+  // 1. Browser / Android Chrome & iOS Home-Screen PWA OS Notification
   if (typeof window !== 'undefined' && 'Notification' in window) {
+    const showLocalNotif = async () => {
+      try {
+        if ('serviceWorker' in navigator) {
+          const reg = await navigator.serviceWorker.ready;
+          if (reg && typeof reg.showNotification === 'function') {
+            await reg.showNotification(alert.title, {
+              body: alert.body,
+              icon: '/icons/icon-192.png',
+              badge: '/icons/icon-192.png',
+              requireInteraction: true,
+            });
+            return;
+          }
+        }
+        new Notification(alert.title, { body: alert.body, icon: '/icons/icon-192.png' });
+      } catch {
+        // ignore if OS blocks local notification
+      }
+    };
     try {
       if (Notification.permission === 'granted') {
-        new Notification(alert.title, { body: alert.body });
+        void showLocalNotif();
       } else if (Notification.permission !== 'denied') {
-        Notification.requestPermission().then((perm) => {
-          if (perm === 'granted') new Notification(alert.title, { body: alert.body });
-        });
+        Promise.resolve(Notification.requestPermission())
+          .then((perm) => {
+            if (perm === 'granted') void showLocalNotif();
+          })
+          .catch(() => {});
       }
     } catch {
       // ignore

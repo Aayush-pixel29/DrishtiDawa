@@ -14,22 +14,142 @@ import { createWorker, PSM, type Worker } from 'tesseract.js';
 
 let workerPromise: Promise<Worker> | null = null;
 let ocrBusy = false;
+let activePeekAbort: AbortController | null = null;
+let ppOcrAvailable: boolean | null = null;
+let ppOcrLastFailedAt = 0;
 
-export function warmUpOcr(): Promise<Worker> {
-  if (!workerPromise) {
-    workerPromise = (async () => {
-      const worker = await createWorker('eng');
-      await worker.setParameters({
-        tessedit_pageseg_mode: PSM.SPARSE_TEXT,
-        preserve_interword_spaces: '1',
-      });
-      return worker;
-    })().catch((err) => {
-      workerPromise = null;
-      throw err;
-    });
+/**
+ * Checks whether the local zero-key PP-OCRv4 FastAPI backend (/api/health) is running.
+ * Caches `true` permanently; if `false`, retries after a 10s cooldown in case the server starts late.
+ */
+async function checkPpOcrBackend(): Promise<boolean> {
+  if (ppOcrAvailable === true) return true;
+  if (ppOcrAvailable === false && Date.now() - ppOcrLastFailedAt < 10000) return false;
+  try {
+    const ctrl = new AbortController();
+    const t = setTimeout(() => ctrl.abort(), 2000);
+    const res = await fetch('/api/health', { signal: ctrl.signal });
+    clearTimeout(t);
+    if (res.ok) {
+      ppOcrAvailable = true;
+      return true;
+    }
+  } catch {
+    // ignore
   }
-  return workerPromise;
+  ppOcrAvailable = false;
+  ppOcrLastFailedAt = Date.now();
+  return false;
+}
+
+async function canvasToJpegBlob(canvas: HTMLCanvasElement, quality = 0.92): Promise<Blob | null> {
+  // Send full frame (matching vision-lab/index.html) so strips near frame edges are never clipped
+  return new Promise((resolve) => canvas.toBlob((b) => resolve(b), 'image/jpeg', quality));
+}
+
+export interface DetectedOcrLine {
+  text: string;
+  confidence: number;
+  rot?: number;
+  relHeight?: number;
+}
+
+const ATTACHED_DOSAGE_RE = /([A-Za-z]{3,})(\d+(?:\.\d+)?(?:mg|mcg|ml|iu|g)\b)/gi;
+
+function extractTokensFromLine(lineText: string, confPct: number): HighConfidenceWord[] {
+  const expanded = lineText.replace(ATTACHED_DOSAGE_RE, '$1 $2');
+  const out: HighConfidenceWord[] = [];
+  for (const raw of expanded.split(/[^A-Za-z0-9\-]+/)) {
+    const cleaned = raw.replace(/^-+|-+$/g, '');
+    if (/^[A-Za-z0-9][A-Za-z0-9\-]{2,}$/.test(cleaned)) {
+      out.push({ text: cleaned, confidence: confPct });
+    }
+  }
+  return out;
+}
+
+async function callPpOcrApi(
+  canvas: HTMLCanvasElement,
+  fast = false
+): Promise<{
+  text: string;
+  trustedWords: HighConfidenceWord[];
+  detectedLines: DetectedOcrLine[];
+  annotatedImage?: string;
+  elapsedMs?: number;
+  confidence: number;
+} | null> {
+  const blob = await canvasToJpegBlob(canvas, fast ? 0.85 : 0.92);
+  if (!blob) return null;
+  const fd = new FormData();
+  fd.append('file', blob, 'strip.jpg');
+  const ctrl = new AbortController();
+  if (fast) activePeekAbort = ctrl;
+  const timeoutMs = fast ? 3500 : 12000;
+  const t = setTimeout(() => ctrl.abort(), timeoutMs);
+  const wantAnnotate = !fast;
+  try {
+    const res = await fetch(
+      `/api/scan?fast=${fast ? 'true' : 'false'}&annotate=${wantAnnotate ? 'true' : 'false'}`,
+      {
+        method: 'POST',
+        body: fd,
+        signal: ctrl.signal,
+      }
+    );
+    clearTimeout(t);
+    if (fast && activePeekAbort === ctrl) activePeekAbort = null;
+    if (!res.ok) return null;
+    const data = await res.json();
+    const lines: DetectedOcrLine[] = Array.isArray(data?.detectedLines)
+      ? data.detectedLines.map((l: any) => ({
+          text: String(l?.text || '').trim(),
+          confidence: Number(l?.confidence) || 0.75,
+          rot: typeof l?.rot === 'number' ? l.rot : undefined,
+          relHeight: typeof l?.relHeight === 'number' ? l.relHeight : undefined,
+        }))
+      : [];
+    const trustedWords: HighConfidenceWord[] = [];
+    let confSum = 0;
+    for (const line of lines) {
+      const c = Math.round(line.confidence * 100);
+      confSum += line.confidence;
+      trustedWords.push(...extractTokensFromLine(line.text, c));
+    }
+    const avgConf = lines.length ? confSum / lines.length : 0;
+    return {
+      text: String(data?.text || '').trim(),
+      trustedWords,
+      detectedLines: lines,
+      annotatedImage: typeof data?.annotatedImage === 'string' && data.annotatedImage ? data.annotatedImage : undefined,
+      elapsedMs: typeof data?.elapsedMs === 'number' ? data.elapsedMs : undefined,
+      confidence: Number(avgConf.toFixed(2)),
+    };
+  } catch {
+    clearTimeout(t);
+    return null;
+  }
+}
+
+export function warmUpOcr(): Promise<Worker | null> {
+  return checkPpOcrBackend().then((hasPpOcr) => {
+    // Skip loading heavy Tesseract WASM when PP-OCRv4 backend is active (zero browser lag!)
+    if (hasPpOcr) return null;
+    if (!workerPromise) {
+      workerPromise = (async () => {
+        const worker = await createWorker('eng');
+        await worker.setParameters({
+          tessedit_pageseg_mode: PSM.SPARSE_TEXT,
+          preserve_interword_spaces: '1',
+        });
+        return worker;
+      })().catch((err) => {
+        workerPromise = null;
+        throw err;
+      });
+    }
+    return workerPromise;
+  });
 }
 
 export interface Roi {
@@ -119,7 +239,7 @@ export function inspectLiveFrameQuality(video: HTMLVideoElement): {
   const s = sharpnessScore(video, video.videoWidth, video.videoHeight);
   const b = brightnessScore(video, video.videoWidth, video.videoHeight);
 
-  if (b < 40) {
+  if (b < 24) {
     return {
       sharpness: s,
       brightness: b,
@@ -128,7 +248,7 @@ export function inspectLiveFrameQuality(video: HTMLVideoElement): {
       hintHi: 'रोशनी कम है — पत्ते को रोशनी की तरफ़ रखें',
     };
   }
-  if (b > 240) {
+  if (b > 246) {
     return {
       sharpness: s,
       brightness: b,
@@ -137,7 +257,7 @@ export function inspectLiveFrameQuality(video: HTMLVideoElement): {
       hintHi: 'चमक आ रही है — पत्ते को हल्का तिरछा करें',
     };
   }
-  if (s < 20) {
+  if (s < 8) {
     return {
       sharpness: s,
       brightness: b,
@@ -373,6 +493,9 @@ export interface HighConfidenceWord {
 export interface OcrResult {
   text: string;
   trustedWords: HighConfidenceWord[];
+  detectedLines?: DetectedOcrLine[];
+  annotatedImage?: string;
+  elapsedMs?: number;
   confidence: number;
   passes: number;
 }
@@ -409,12 +532,20 @@ export async function peekLiveStripText(video: HTMLVideoElement): Promise<string
   if (ocrBusy || !video || video.readyState < 2 || !video.videoWidth) return '';
   ocrBusy = true;
   try {
-    const worker = await warmUpOcr();
     const tmp = document.createElement('canvas');
     tmp.width = video.videoWidth;
     tmp.height = video.videoHeight;
     tmp.getContext('2d')?.drawImage(video, 0, 0);
 
+    // Primary: Zero-lag PP-OCRv4 ONNX backend
+    if (await checkPpOcrBackend()) {
+      const pp = await callPpOcrApi(tmp, true);
+      if (pp) return pp.text.replace(/[^\S\n]+/g, ' ').trim();
+    }
+
+    // Fallback: Browser Tesseract.js (for static-only hosting)
+    const worker = await warmUpOcr();
+    if (!worker) return '';
     const rot = PEEK_ROTATIONS[peekRotationIdx % PEEK_ROTATIONS.length];
     peekRotationIdx++;
     const rotated = rotateCanvas(tmp, rot);
@@ -430,25 +561,56 @@ export async function peekLiveStripText(video: HTMLVideoElement): Promise<string
 
 /**
  * Full Multi-Orientation Label Reader:
- *  Pass 1: Multi-Orientation (0° + 90° + 270°) Composite Grayscale Canvas (reads vertical & horizontal text in 1 call!)
- *  Pass 2: Glare-clamped foil contrast (if needed)
+ *  Primary: Local zero-key PP-OCRv4 ONNX backend (0° + 90° + 270° with CLAHE glare flattening & smart early-exit)
+ *  Fallback: Browser Tesseract.js composite pass when running without the Python backend
  */
 export async function readLabel(src: HTMLCanvasElement, brightness = 128): Promise<OcrResult> {
-  let worker: Worker;
-  try {
-    worker = await warmUpOcr();
-  } catch {
-    return { text: '', trustedWords: [], confidence: 0, passes: 0 };
+  // Immediately abort any background peek so tapping Scan Now NEVER waits behind it!
+  if (activePeekAbort) {
+    try {
+      activePeekAbort.abort();
+    } catch {
+      // ignore
+    }
+    activePeekAbort = null;
   }
-
   let waitTicks = 0;
-  while (ocrBusy && waitTicks < 15) {
-    await sleep(100);
+  while (ocrBusy && waitTicks < 8) {
+    await sleep(60);
     waitTicks++;
   }
   ocrBusy = true;
 
   try {
+    // Primary: PP-OCRv4 ONNX backend (high accuracy, zero browser lag)
+    if (await checkPpOcrBackend()) {
+      const pp = await callPpOcrApi(src, false);
+      if (pp !== null) {
+        return {
+          text: pp.text,
+          trustedWords: pp.trustedWords,
+          detectedLines: pp.detectedLines,
+          annotatedImage: pp.annotatedImage,
+          elapsedMs: pp.elapsedMs,
+          confidence: Number(
+            Math.max(pp.confidence, pp.trustedWords.length >= 2 ? 0.85 : pp.text ? 0.6 : 0).toFixed(2)
+          ),
+          passes: 1,
+        };
+      }
+    }
+
+    // Fallback: Browser Tesseract.js
+    let worker: Worker | null = null;
+    try {
+      worker = await warmUpOcr();
+    } catch {
+      return { text: '', trustedWords: [], confidence: 0, passes: 0 };
+    }
+    if (!worker) {
+      return { text: '', trustedWords: [], confidence: 0, passes: 0 };
+    }
+
     const texts: string[] = [];
     const trustedWords: HighConfidenceWord[] = [];
     let conf = 0;

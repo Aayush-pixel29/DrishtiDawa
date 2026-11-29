@@ -7,3 +7,6 @@ dist/
 .DS_Store
 Thumbs.db
 .firebase/
+vision-lab/
+__pycache__/
+*.pyc

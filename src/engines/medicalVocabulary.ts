@@ -77,7 +77,11 @@ export function extractConditions(rawText: string): { en: string[]; hi: string[]
   const affirmativeClauses = clauses.filter(
     (c) => !/\b(nahi|nahin|not|no|dont|doesn't|बिना|नहीं)\b/i.test(c)
   );
-  const text = (affirmativeClauses.length > 0 ? affirmativeClauses.join(' ') : rawText).trim();
+  // If every clause was negated (e.g. "no diabetes", "BP nahi hai"), return empty instead of inverting!
+  if (affirmativeClauses.length === 0) {
+    return { en: [], hi: [] };
+  }
+  const text = affirmativeClauses.join(' ').trim();
   const lower = text.toLowerCase();
   const found: ConditionTerm[] = [];
 
@@ -99,7 +103,7 @@ export function extractConditions(rawText: string): { en: string[]; hi: string[]
       for (const target of term.soundsLike) {
         const keySim = levenshteinSimilarity(phoneticKey(g), phoneticKey(target));
         const rawSim = levenshteinSimilarity(g, target);
-        if (g[0] === target[0] && keySim >= 0.74 && rawSim >= 0.5) {
+        if (g[0] === target[0] && keySim >= 0.78 && rawSim >= 0.65) {
           found.push(term);
           break;
         }

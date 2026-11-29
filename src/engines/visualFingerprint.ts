@@ -122,8 +122,14 @@ export function compareVisualFingerprints(
   live: StripVisualFingerprint,
   stored: StripVisualFingerprint
 ): number {
-  const histSim = cosineSimilarity(live.hueHist, stored.hueHist);
+  const liveHueMag = live.hueHist.reduce((acc, v) => acc + v * v, 0);
+  const storedHueMag = stored.hueHist.reduce((acc, v) => acc + v * v, 0);
   const gridSim = cosineSimilarity(live.spatialGrid, stored.spatialGrid);
+  // White/silver/achromatic metallic blister strips have zero hue histogram; rely on spatial grid
+  if (liveHueMag === 0 && storedHueMag === 0) {
+    return Number(gridSim.toFixed(3));
+  }
+  const histSim = cosineSimilarity(live.hueHist, stored.hueHist);
   // Weighted blend: hue distribution (55%) + spatial color layout (45%)
   return Number((histSim * 0.55 + gridSim * 0.45).toFixed(3));
 }

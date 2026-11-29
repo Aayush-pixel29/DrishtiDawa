@@ -1,5 +1,6 @@
 import { DoseSlot } from '../data/prescriptions';
 import { extractConditions } from './medicalVocabulary';
+import { normalizeIndicForParsing } from './indicNormalizer';
 
 export interface CaregiverProfile {
   caregiverName: string;
@@ -156,7 +157,9 @@ export function parseContactSpeech(
   formattedPhone: string;
   email: string;
 } {
-  let normalized = cleanSpokenTranscript(rawTranscript)
+  const indicNorm = normalizeIndicForParsing(rawTranscript);
+  const phoneClause = indicNorm.split(/\b(?:email|gmail|mail)\b|@/i)[0] || indicNorm;
+  let normalized = cleanSpokenTranscript(phoneClause)
     .toLowerCase()
     .replace(/\bfriday\b/gi, '5')
     .replace(/\bfifty\s*three\b/gi, '53')
@@ -196,18 +199,25 @@ export function parseContactSpeech(
     normalized = normalized.replace(new RegExp(`\\b${w}\\b`, 'gi'), d);
   });
 
-  // Extract phone digits (10-12 digits)
-  const digitsOnly = normalized.replace(/[^\d]/g, '');
+  // Extract phone digits cleanly (prefer contiguous 10-digit Indian mobile number, ignoring email digits)
+  const phoneSegment = normalized.split(/\b(?:email|gmail|mail)\b|@/i)[0] || normalized;
+  const rawPhoneDigits = phoneSegment.replace(/[^\d]/g, '');
   let phone = '';
   let formattedPhone = '';
-  if (digitsOnly.length >= 10) {
-    phone = digitsOnly.length === 10 ? `91${digitsOnly}` : digitsOnly.slice(0, 12);
-    const local10 = phone.slice(-10);
+  const mobileMatch = rawPhoneDigits.match(/(?:91|0)?([6-9]\d{9})/);
+  if (mobileMatch) {
+    const local10 = mobileMatch[1];
+    phone = `91${local10}`;
+    formattedPhone = `+91 ${local10.slice(0, 5)} ${local10.slice(5)}`;
+  } else if (rawPhoneDigits.length >= 10) {
+    const local10 = rawPhoneDigits.slice(-10);
+    phone = `91${local10}`;
     formattedPhone = `+91 ${local10.slice(0, 5)} ${local10.slice(5)}`;
   }
 
-  // Normalize spoken email tokens
-  let emailStr = normalized
+  // Normalize spoken email tokens (handles Devanagari & spoken "shilaraayush 535 gmail com" cleanly)
+  let emailStr = indicNorm
+    .toLowerCase()
     .replace(/\s+at\s+the\s+rate\s+/g, '@')
     .replace(/\s+at\s+/g, '@')
     .replace(/\s+dot\s+/g, '.')
@@ -223,8 +233,8 @@ export function parseContactSpeech(
   if (atIdx > 0) {
     const beforeAt = emailStr
       .slice(0, atIdx)
-      .replace(/.*\b(and|email|gmail|is|my|mail|id)\s+/i, '')
-      .replace(/\b\d{10,12}\b/g, '')
+      .replace(/.*(?:\b(?:and|email|gmail|is|my|mail|id|aur)\b|और)\s+/i, '')
+      .replace(/(?:\+?91|0)?(?:\d[\s\-]*){10,12}/g, '')
       .replace(/[^a-z0-9._%+-]/g, '');
     const afterAt = emailStr
       .slice(atIdx + 1)
@@ -235,59 +245,62 @@ export function parseContactSpeech(
       email = `${beforeAt}@${domain}`;
     }
   } else if (/\bgmail\b/i.test(emailStr)) {
-    // User said "shelaraayush535 gmail com" without "at"
     const beforeGmail = emailStr
       .split(/\bgmail\b/i)[0]
-      .replace(/.*\b(and|email|is|my|mail|id)\s+/i, '')
-      .replace(/\b\d{10,12}\b/g, '')
+      .replace(/.*(?:\b(?:and|email|is|my|mail|id|aur)\b|और)\s+/i, '')
+      .replace(/(?:\+?91|0)?(?:\d[\s\-]*){10,12}/g, '')
       .replace(/[^a-z0-9._%+-]/g, '');
     if (beforeGmail.length >= 3) {
       email = `${beforeGmail}@gmail.com`;
     }
   }
 
-  // Repair mangled "share eyes" -> caregiver name handle if caregiverName is known
-  if (!email && knownCaregiverName && /\b(gmail|mail|@)\b/i.test(rawTranscript)) {
-    const trailingDigits = ( normalized.replace(/\b\d{10,12}\b/g, '').match(/\d{1,4}/) || [''])[0];
-    const cleanName = knownCaregiverName.toLowerCase().replace(/[^a-z0-9]/g, '');
-    if (cleanName) {
-      email = `${cleanName}${trailingDigits}@gmail.com`;
-    }
-  }
+  // Never fabricate an unconfirmed email address
+  void knownCaregiverName;
 
   return { phone, formattedPhone, email };
 }
 
 export function parseMedicineScheduleSpeech(rawTranscript: string): ParsedMedicineSchedule {
-  const clean = cleanSpokenTranscript(rawTranscript);
+  const clean = cleanSpokenTranscript(normalizeIndicForParsing(rawTranscript));
   const lower = clean.toLowerCase();
 
   let slot: DoseSlot = 'Afternoon';
   let scheduledTime = '2:00 PM';
 
-  const timeMatch = clean.match(/\b(\d{1,2})(?::(\d{2}))?\s*(am|pm|a\.m\.|p\.m\.)?/i);
+  // Skip tablet counts like "1 tablet at 9 pm" so we grab 9 pm, not 1!
+  const withoutDoseCount = clean.replace(/\b\d+\s*(?:tablet|tablets|pill|pills|capsule|capsules|goli|goliya)\b/gi, '');
+  const timeMatch = withoutDoseCount.match(/\b(\d{1,2})(?::(\d{2}))?\s*(am|pm|a\.m\.|p\.m\.)?/i);
   if (timeMatch) {
-    const hour = parseInt(timeMatch[1], 10);
+    let hour = parseInt(timeMatch[1], 10);
     const mins = timeMatch[2] || '00';
     let period = timeMatch[3]?.replace(/\./g, '').toUpperCase();
+    // Support 24-hour clock like "14:30" or "21:00"
+    if (hour >= 13 && hour <= 23) {
+      period = 'PM';
+      hour = hour - 12;
+    } else if (hour === 0) {
+      period = 'AM';
+      hour = 12;
+    }
     if (!period) {
-      if (/\b(morning|subah|breakfast)\b/i.test(lower)) period = 'AM';
-      else if (/\b(night|raat|dinner|evening|lunch|afternoon|dupar|dophar)\b/i.test(lower)) period = 'PM';
+      if (/\b(morning|subah|breakfast|sakal|sakali)\b/i.test(lower)) period = 'AM';
+      else if (/\b(night|raat|ratri|dinner|evening|lunch|afternoon|dupar|dupari|dophar)\b/i.test(lower)) period = 'PM';
       else period = hour >= 6 && hour <= 11 ? 'AM' : 'PM';
     }
     if (hour >= 1 && hour <= 12) {
       scheduledTime = `${hour}:${mins} ${period}`;
       if (period === 'AM') slot = 'Morning';
-      else if (hour >= 12 || hour <= 4) slot = 'Afternoon';
+      else if (hour === 12 || hour <= 4) slot = 'Afternoon';
       else slot = 'Night';
     }
-  } else if (/\b(morning|subah|breakfast|sakal)\b/i.test(lower)) {
+  } else if (/\b(morning|subah|breakfast|sakal|sakali)\b/i.test(lower)) {
     slot = 'Morning';
     scheduledTime = '9:00 AM';
-  } else if (/\b(night|raat|dinner|bedtime)\b/i.test(lower)) {
+  } else if (/\b(night|raat|ratri|dinner|bedtime)\b/i.test(lower)) {
     slot = 'Night';
     scheduledTime = '9:00 PM';
-  } else if (/\b(lunch|afternoon|dupar|dophar)\b/i.test(lower)) {
+  } else if (/\b(lunch|afternoon|dupar|dupari|dophar)\b/i.test(lower)) {
     slot = 'Afternoon';
     scheduledTime = '2:00 PM';
   }
@@ -307,15 +320,20 @@ export function parseMedicineScheduleSpeech(rawTranscript: string): ParsedMedici
 }
 
 /**
- * Parses spoken course duration: "3 days", "1 week", "10 days", "1 month", "ek hafta", "10 din", "ek mahina".
+ * Parses spoken course duration: "3 days", "1 week", "2 weeks", "15 days", "2 months", "ek hafta", "10 din", "ek mahina".
  */
 export function parseCourseDurationSpeech(rawTranscript: string): number {
-  const lower = cleanSpokenTranscript(rawTranscript).toLowerCase();
+  const lower = cleanSpokenTranscript(normalizeIndicForParsing(rawTranscript)).toLowerCase();
+  const monthsMatch = lower.match(/\b(\d{1,2})\s*months?\b/i);
+  if (monthsMatch) return Math.min(180, parseInt(monthsMatch[1], 10) * 30);
+  const weeksMatch = lower.match(/\b(\d{1,2})\s*weeks?\b/i);
+  if (weeksMatch) return Math.min(180, parseInt(weeksMatch[1], 10) * 7);
   if (/\b(month|mahina|mahine|30)\b/i.test(lower)) return 30;
-  if (/\b(two\s*weeks?|2\s*weeks?|do\s*hafte|14|15)\b/i.test(lower)) return 14;
-  if (/\b(week|hafta|hafte|saptah|7)\b/i.test(lower)) return 7;
-  if (/\b(10|ten|das)\b/i.test(lower)) return 10;
-  if (/\b(5|five|paanch)\b/i.test(lower)) return 5;
+  if (/\b(15|fifteen|pandrah)\b/i.test(lower)) return 15;
+  if (/\b(two\s*weeks?|do\s*hafte|14)\b/i.test(lower)) return 14;
+  if (/\b(week|hafta|hafte|saptah|aathavada|7)\b/i.test(lower)) return 7;
+  if (/\b(10|ten|das|daha)\b/i.test(lower)) return 10;
+  if (/\b(5|five|paanch|pach)\b/i.test(lower)) return 5;
   if (/\b(3|three|teen)\b/i.test(lower)) return 3;
   const numMatch = lower.match(/\b(\d{1,3})\b/);
   if (numMatch) {

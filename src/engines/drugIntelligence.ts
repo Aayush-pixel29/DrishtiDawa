@@ -313,11 +313,14 @@ const titleCase = (s: string) => s.charAt(0).toUpperCase() + s.slice(1).toLowerC
 
 /** Fix typical OCR letter/digit confusions inside a token. */
 function repairToken(tok: string): string {
+  // Never corrupt attached dosages like 5MG, 10MG, 50MG, 80MG, 100MCG into SMG/IOMG/BOMG
+  if (/^\d+(?:\.\d+)?(?:MG|MCG|ML|IU|G)$/i.test(tok)) {
+    return tok.toUpperCase();
+  }
   const letters = (tok.match(/[A-Z]/g) || []).length;
   const digits = (tok.match(/\d/g) || []).length;
   if (letters >= digits) {
     return tok
-      .replace(/^S?10O/i, 'TOO') // Fixes OCR reading heart-icon + TOOTHLAC as "s10oTHLAC"
       .replace(/0/g, 'O')
       .replace(/1/g, 'I')
       .replace(/5/g, 'S')
@@ -391,17 +394,47 @@ function recoverCrinkledFoilAndSuffixSalts(rawOcrAndHint: string): IdentifiedSal
   return recovered;
 }
 
+const SALT_MODIFIERS = new Set([
+  'TROMETHAMINE', 'HYDROCHLORIDE', 'HCL', 'SODIUM', 'POTASSIUM', 'BESYLATE',
+  'MALEATE', 'MESYLATE', 'SUCCINATE', 'TARTRATE', 'FUMARATE', 'PHOSPHATE',
+  'MONOHYDRATE', 'DIHYDRATE', 'CALCIUM', 'MAGNESIUM', 'DISODIUM', 'SULPHATE',
+  'SULFATE', 'NITRATE', 'ACETATE', 'CITRATE', 'BROMIDE', 'CHLORIDE', 'GLUCONATE',
+]);
+
+const FUZZY_PACKAGING_WORDS = [
+  'HEALTHCARE', 'PHARMACEUTICALS', 'LABORATORIES', 'TABLETS', 'CAPSULES',
+  'DISPERSIBLE', 'PRIVATE', 'LIMITED', 'MANUFACTURED', 'MARKETED',
+  'COMPOSITION', 'PHYSICIAN', 'DIRECTED', 'PROTECTED', 'MOISTURE',
+  'CHILDREN', 'PRESCRIPTION', 'EQUIVALENT', 'UNCOATED', 'COATED',
+];
+
+function isFuzzyStopword(word: string): boolean {
+  const u = word.toUpperCase();
+  if (LABEL_STOPWORDS.has(u) || SALT_MODIFIERS.has(u)) return true;
+  if (u.length < 5) return false;
+  for (const sw of FUZZY_PACKAGING_WORDS) {
+    if (Math.abs(sw.length - u.length) <= 2 && levenshteinSimilarity(u, sw) >= 0.78) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function tokenize(text: string): string[] {
   return text
     .toUpperCase()
-    .replace(/[^A-Z0-9.\-+\s]/g, ' ')
+    // Pre-split attached dosages BEFORE repairToken (e.g. "Aceclofenac100mg&Tizanidine2mg" -> "ACECLOFENAC 100MG TIZANIDINE 2MG")
+    .replace(/([A-Z]{3,})(\d+(?:\.\d+)?\s*(?:MG|MCG|ML|IU|G)\b)/g, '$1 $2')
+    .replace(/([A-Z0-9])\+/g, '$1 ')
+    .replace(/\+([A-Z])/g, ' $1')
+    .replace(/[^A-Z0-9.\-\s]/g, ' ')
     .split(/\s+/)
-    .map((t) => t.replace(/^[.\-+]+|[.\-+]+$/g, ''))
+    .map((t) => t.replace(/^[.\-]+|[.\-]+$/g, ''))
     .filter(Boolean)
     .map(repairToken);
 }
 
-function bestVocabMatch(word: string): { salt: string; score: number } | null {
+function bestVocabMatch(word: string, relaxed = false): { salt: string; score: number } | null {
   const w = word.toLowerCase();
   if (w.length < 5) return null;
   if (SALT_VOCAB[w]) return { salt: w, score: 1 };
@@ -412,7 +445,7 @@ function bestVocabMatch(word: string): { salt: string; score: number } | null {
     if (!best || s > best.score) best = { salt, score: s };
   }
   if (!best) return null;
-  const needed = w.length >= 8 ? 0.78 : 0.84;
+  const needed = relaxed ? 0.65 : w.length >= 8 ? 0.78 : 0.84;
   return best.score >= needed ? best : null;
 }
 
@@ -446,37 +479,115 @@ function detectDosageForm(text: string): string | null {
   return null;
 }
 
+const METADATA_LINE_RE =
+  /\b(LIC|MNB|MFG|MFD|EXP|BATCH|BNO|LOT|MRP|PVT|LTD|ROAD|DIST|PLOT|SECTOR|PIN|REGD|CHEMIST|ESTATE|MARKETED|MANUFACTURED|TOLL|FREE|EMAIL|WEBSITE|CUSTOMER|CARE)\b/i;
+
+/**
+ * Scored generic brand candidate selector (ZERO hardcoded brand names):
+ * Ranks all candidate tokens across lines so real brand names (e.g. Zerodol-MR, Zenix-ESO, Toothlac-DT)
+ * always beat address, manufacturer, batch/expiry, and composition noise.
+ */
 function guessBrand(
+  ocrText: string,
   tokens: string[],
   saltWords: Set<string>,
   trustedUpper?: Set<string>
 ): string | null {
-  for (let i = 0; i < tokens.length; i++) {
-    const t = tokens[i].replace(/_+$/g, '');
-    if (!/^[A-Z][A-Z0-9\-]{3,}$/.test(t)) continue;
-    // Direct match for hyphenated Indian brand names like "ZENIX-ESO", "ZERODOL-MR"
-    if (/^[A-Z]{4,}-(ESO|MR|DT|DSR|SP|SR|ER|XL|CR|OD|AM|H|D|P|PLUS|FORTE|\d{2,4})$/.test(t)) {
-      const [b, suf] = t.split('-');
-      if (!LABEL_STOPWORDS.has(b)) return `${titleCase(b)}-${suf}`;
+  const lines = ocrText.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  let bestFormatted: string | null = null;
+  let bestScore = -Infinity;
+
+  const consider = (formatted: string, score: number) => {
+    if (score > bestScore) {
+      bestScore = score;
+      bestFormatted = formatted;
     }
-    const base = t.split('-')[0];
-    if (LABEL_STOPWORDS.has(base) || saltWords.has(base) || base.length < 4) continue;
-    const vowels = (base.match(/[AEIOU]/g) || []).length;
-    if (vowels < 1 || vowels > base.length - 1) continue;
-    const next = (tokens[i + 1] ?? '').replace(/_+$/g, '');
-    const isPharmaSuffix = /^(ESO|MR|SP|DT|D|P|XL|SR|ER|CR|OD|AM|H|DSR|OF|PLUS|FORTE|\d{2,4})$/.test(
-      next
-    );
-    if (isPharmaSuffix) {
-      const cleanSuf = next === 'OF' && /THLAC/i.test(base) ? 'DT' : next;
-      return `${titleCase(base)}-${cleanSuf}`;
+  };
+
+  for (const line of lines) {
+    const lineUpper = line.toUpperCase();
+    const isMetaLine = METADATA_LINE_RE.test(lineUpper);
+    const isCompLine = /\b\d+\s*(MG|MCG|ML)\b/i.test(lineUpper) || lineUpper.includes('CONTAINS');
+    const lineTokens = tokenize(line);
+
+    for (let i = 0; i < lineTokens.length; i++) {
+      const t = lineTokens[i].replace(/_+$/g, '');
+      if (!/^[A-Z][A-Z0-9\-]{3,}$/.test(t)) continue;
+
+      // Reject tokens with embedded dots or batch/date digit mixes like SG.DTJUL.2026EXP.C or AYEMAR2028
+      if (t.includes('.') || (/[A-Z]/.test(t) && /\d/.test(t) && !/^[A-Z]{3,}-\d{2,4}$/.test(t))) {
+        continue;
+      }
+
+      // 1. Strongest signal: Hyphenated pharma brand like "ZENIX-ESO", "ZERODOL-MR", "DOLO-650"
+      if (/^[A-Z]{3,}-(ESO|MR|DT|DSR|SP|SR|ER|XL|CR|OD|AM|H|D|P|PLUS|FORTE|CV|LB|OZ|TZ|\d{2,4})$/.test(t)) {
+        const [b, suf] = t.split('-');
+        if (!isFuzzyStopword(b) && !saltWords.has(b)) {
+          let score = 95;
+          if (lineTokens.length <= 2) score += 20;
+          if (isMetaLine) score -= 40;
+          if (trustedUpper?.has(t)) score += 10;
+          consider(`${titleCase(b)}-${suf}`, score);
+          continue;
+        }
+      }
+
+      // 2. Glued pharma suffix like "TOOTHLACDT" -> "Toothlac-DT"
+      const gluedMatch = t.match(/^([A-Z]{5,})(DT|MR|DSR|ESO|SR|XL)$/);
+      if (gluedMatch) {
+        const [, b, suf] = gluedMatch;
+        if (!isFuzzyStopword(b) && !saltWords.has(b) && !isFuzzyStopword(t)) {
+          let score = 85;
+          if (lineTokens.length <= 2) score += 20;
+          if (isMetaLine) score -= 40;
+          if (trustedUpper?.has(t)) score += 10;
+          consider(`${titleCase(b)}-${suf}`, score);
+          continue;
+        }
+      }
+
+      const base = t.split('-')[0];
+      if (isFuzzyStopword(base) || isFuzzyStopword(t) || saltWords.has(base) || base.length < 4) continue;
+      if (/\d/.test(base)) continue;
+      const vowels = (base.match(/[AEIOU]/g) || []).length;
+      if (vowels < 1 || vowels > base.length - 1) continue;
+
+      const next = (lineTokens[i + 1] ?? '').replace(/_+$/g, '');
+      const isPharmaSuffix = /^(ESO|MR|SP|DT|DSR|XL|SR|ER|CR|OD|AM|PLUS|FORTE|\d{2,4})$/.test(next);
+
+      let score = 35;
+      if (isPharmaSuffix) score += 45;
+      if (lineTokens.length <= 2) score += 25; // Brand names usually stand alone on their own line
+      if (isMetaLine) score -= 65;
+      if (isCompLine) score -= 45;
+      if (trustedUpper && trustedUpper.size > 0) {
+        if (trustedUpper.has(t) || trustedUpper.has(base)) score += 12;
+        else score -= 15;
+      }
+
+      if (score >= 25) {
+        const formatted = isPharmaSuffix ? `${titleCase(base)}-${next}` : titleCase(t);
+        consider(formatted, score);
+      }
     }
-    if (trustedUpper && trustedUpper.size > 0 && !trustedUpper.has(t) && !trustedUpper.has(base)) {
-      continue;
-    }
-    return titleCase(t);
   }
-  return null;
+
+  // Fallback if ocrText had no newlines or scored below threshold
+  if (!bestFormatted) {
+    for (const t of tokens) {
+      const base = t.split('-')[0];
+      if (
+        /^[A-Z]{4,}$/.test(base) &&
+        !isFuzzyStopword(base) &&
+        !saltWords.has(base) &&
+        (!trustedUpper || trustedUpper.size === 0 || trustedUpper.has(t) || trustedUpper.has(base))
+      ) {
+        return titleCase(t);
+      }
+    }
+  }
+
+  return bestFormatted;
 }
 
 /**
@@ -509,33 +620,48 @@ export function identifyFromLabel(
   }
 
   for (let i = 0; i < tokens.length; i++) {
+    const nextIsModifier = SALT_MODIFIERS.has(tokens[i + 1] ?? '');
+    if (SALT_MODIFIERS.has(tokens[i])) {
+      saltWords.add(tokens[i]);
+      continue;
+    }
     const candidates = [tokens[i]];
-    if (i < tokens.length - 1) candidates.push(tokens[i] + tokens[i + 1]); // OCR often splits a word
-    for (const cand of candidates) {
+    if (i < tokens.length - 1 && !SALT_MODIFIERS.has(tokens[i + 1])) {
+      candidates.push(tokens[i] + tokens[i + 1]); // OCR often splits a word
+    }
+    for (let cIdx = 0; cIdx < candidates.length; cIdx++) {
+      const cand = candidates[cIdx];
       const letters = cand.replace(/[^A-Z]/g, '');
       if (letters.length < 5) continue;
-      const vocab = bestVocabMatch(letters);
-      if (vocab && !seen.has(vocab.salt)) {
-        seen.add(vocab.salt);
+      // When directly preceding a pharmaceutical counter-ion (e.g. "Ketcnlac Tromethamine"), allow slightly looser fuzzy match!
+      const vocab = bestVocabMatch(letters, cIdx === 0 && nextIsModifier);
+      if (vocab) {
         saltWords.add(tokens[i]);
-        salts.push({
-          name: titleCase(vocab.salt),
-          strength: findStrengthNear(tokens, i),
-          drugClass: SALT_VOCAB[vocab.salt],
-          fromVocabulary: true,
-        });
+        if (cIdx === 1) saltWords.add(tokens[i + 1]);
+        if (!seen.has(vocab.salt)) {
+          seen.add(vocab.salt);
+          salts.push({
+            name: titleCase(vocab.salt),
+            strength: findStrengthNear(tokens, i),
+            drugClass: SALT_VOCAB[vocab.salt],
+            fromVocabulary: true,
+          });
+        }
         break;
       }
       const stemClass = classifyByStem(letters);
-      if (stemClass && !seen.has(letters.toLowerCase())) {
-        seen.add(letters.toLowerCase());
+      if (stemClass) {
         saltWords.add(tokens[i]);
-        salts.push({
-          name: titleCase(letters),
-          strength: findStrengthNear(tokens, i),
-          drugClass: stemClass,
-          fromVocabulary: false,
-        });
+        if (cIdx === 1) saltWords.add(tokens[i + 1]);
+        if (!seen.has(letters.toLowerCase())) {
+          seen.add(letters.toLowerCase());
+          salts.push({
+            name: titleCase(letters),
+            strength: findStrengthNear(tokens, i),
+            drugClass: stemClass,
+            fromVocabulary: false,
+          });
+        }
         break;
       }
     }
@@ -543,7 +669,7 @@ export function identifyFromLabel(
 
   if (salts.length) evidence.push(`Read composition: ${salts.map((s) => `${s.name}${s.strength ? ` ${s.strength}` : ''}`).join(' + ')}`);
 
-  let brandName = guessBrand(tokens, saltWords, trustedUpper);
+  let brandName = guessBrand(ocrText, tokens, saltWords, trustedUpper);
   if (brandName) evidence.push(`Read brand on strip: ${brandName}`);
 
   // Reconcile with what the user said (handles mispronunciation via phonetic matching).
@@ -622,14 +748,39 @@ export function isSameMedicine(
   a: { brandName?: string | null; saltNames?: string[] },
   b: { brandName?: string | null; saltNames?: string[] }
 ): 'SAME' | 'DIFFERENT' | 'UNKNOWN' {
-  const sa = (a.saltNames || []).map((s) => s.toLowerCase());
-  const sb = (b.saltNames || []).map((s) => s.toLowerCase());
-  if (sa.length && sb.length) {
-    return sa.some((x) => sb.includes(x)) ? 'SAME' : 'DIFFERENT';
-  }
+  // 1. Check explicit brand names FIRST (with strict pharma suffix check: Zerodol-MR === Zerodol-MR, Zerodol-MR !== Zerodol-SP)
   if (a.brandName && b.brandName) {
-    const s = levenshteinSimilarity(a.brandName.toLowerCase(), b.brandName.toLowerCase());
-    return s >= 0.75 ? 'SAME' : 'DIFFERENT';
+    const ba = a.brandName.toLowerCase().trim();
+    const bb = b.brandName.toLowerCase().trim();
+    const [baseA, sufA] = ba.split('-');
+    const [baseB, sufB] = bb.split('-');
+    const baseSim = levenshteinSimilarity(baseA || ba, baseB || bb);
+    if (sufA && sufB && sufA !== sufB && baseSim >= 0.72) {
+      return 'DIFFERENT'; // Same base brand but different variant suffix (e.g. -MR vs -SP)
+    }
+    if (baseSim >= 0.82 && (!sufA || !sufB || sufA === sufB)) {
+      return 'SAME';
+    }
+  }
+
+  // 2. Compare canonical active salts (handles different angles or torn brand half)
+  const sa = Array.from(new Set((a.saltNames || []).map((s) => s.toLowerCase())));
+  const sb = Array.from(new Set((b.saltNames || []).map((s) => s.toLowerCase())));
+  if (sa.length && sb.length) {
+    const intersection = sa.filter((x) => sb.includes(x)).length;
+    const union = new Set([...sa, ...sb]).size;
+    if (intersection / union >= 0.8) return 'SAME';
+    // If one side read 1 salt of a 2-salt combo (e.g. thumb covered Aceclofenac, read Tizanidine)
+    // and brand didn't contradict, return UNKNOWN so token overlap can confirm instead of false-alarming!
+    if (intersection >= 1 && (sa.length === 1 || sb.length === 1)) {
+      return 'UNKNOWN';
+    }
+    return 'DIFFERENT';
+  }
+
+  // 3. Different brands with no overlapping salts
+  if (a.brandName && b.brandName) {
+    return 'DIFFERENT';
   }
   return 'UNKNOWN';
 }
@@ -678,7 +829,17 @@ export async function refineUnknownSaltsOnline(id: DrugIdentification): Promise<
           return s;
         })
       );
-      result = { ...result, salts: updated };
+      const newPrimaryClass = updated.find((s) => s.drugClass !== 'UNKNOWN')?.drugClass || result.primaryClass;
+      const newInfo = CLASS_INFO[newPrimaryClass];
+      result = {
+        ...result,
+        salts: updated,
+        primaryClass: newPrimaryClass,
+        purposeEn: newPrimaryClass !== 'UNKNOWN' ? newInfo.purposeEn : result.purposeEn,
+        purposeHi: newPrimaryClass !== 'UNKNOWN' ? newInfo.purposeHi : result.purposeHi,
+        safetyEn: newPrimaryClass !== 'UNKNOWN' ? newInfo.safetyEn : result.safetyEn,
+        safetyHi: newPrimaryClass !== 'UNKNOWN' ? newInfo.safetyHi : result.safetyHi,
+      };
     } catch {
       /* ignore */
     }

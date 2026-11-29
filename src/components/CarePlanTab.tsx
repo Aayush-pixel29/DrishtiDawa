@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { downloadMedicineAlarmsIcs } from '../engines/calendarExport';
 import {
   UserCheck,
   HeartPulse,
@@ -135,14 +136,26 @@ export const CarePlanTab: React.FC<CarePlanTabProps> = ({
             <Calendar className="w-4 h-4 text-amber-400" />
             <span>Medicine Courses ({prescriptions.length})</span>
           </span>
-          <button
-            type="button"
-            onClick={() => onEditSection('ADD_MED')}
-            className="px-2.5 py-1 rounded-full bg-amber-400 text-slate-950 font-black text-[10px] flex items-center gap-1"
-          >
-            <PlusCircle className="w-3 h-3" />
-            <span>Scan New Pill</span>
-          </button>
+          <div className="flex items-center gap-1.5">
+            {prescriptions.length > 0 && (
+              <button
+                type="button"
+                onClick={() => downloadMedicineAlarmsIcs(prescriptions, profile.patientRelation || 'Elder')}
+                className="px-2.5 py-1 rounded-full bg-emerald-400/20 text-emerald-300 border border-emerald-400/40 font-black text-[10px]"
+                title="Download recurring iOS & Android Calendar alarms (works 100% offline even when phone is locked)"
+              >
+                + OS Alarms (.ics)
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => onEditSection('ADD_MED')}
+              className="px-2.5 py-1 rounded-full bg-amber-400 text-slate-950 font-black text-[10px] flex items-center gap-1"
+            >
+              <PlusCircle className="w-3 h-3" />
+              <span>Scan New Pill</span>
+            </button>
+          </div>
         </div>
 
         {prescriptions.length === 0 ? (

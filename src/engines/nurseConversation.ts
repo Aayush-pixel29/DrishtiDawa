@@ -12,25 +12,30 @@ export function detectActiveNurseLanguage(
   const lower = text.toLowerCase();
   if (!text) return currentLang;
 
-  if (
-    /(आहे|घेतली|घ्यायची|मला|तुम्ही|आजोबा|आजी|माझं|नाव)/.test(text) ||
-    /\b(maza|mazha|ahe|aahe|ghetli|ghyaychi|duparchi|sakalchi|mala|tumhi|kuthli|konti|barobar|nako|aajoba|aaji)\b/i.test(
-      lower
-    )
-  ) {
+  if (/\b(speak english|in english|english please)\b/i.test(lower)) {
+    return 'en-IN';
+  }
+  if (/\b(speak marathi|in marathi|marathi madhe)\b/i.test(lower)) {
     return 'mr-IN';
   }
-
-  if (
-    /[\u0900-\u097F]/.test(text) ||
-    /\b(mera|meri|naam|hain|hai|dawa|goli|dada|dadi|nana|nani|papa|mummy|chakkar|dard|haan|nahi|subah|dophar|raat|khana|baad|pehle|unhe|unko|lakwa|bukhar|takleef|hindi|dobara|galat|sahi)\b/i.test(
-      lower
-    )
-  ) {
+  if (/\b(speak hindi|in hindi|hindi mein)\b/i.test(lower)) {
     return 'hi-IN';
   }
 
-  if (/\b(speak english|in english|english please)\b/i.test(lower)) {
+  const mrMatches =
+    (text.match(/(आहे|घेतली|घ्यायची|मला|तुम्ही|आजोबा|आजी|माझं|नाव|गोळी|सकाळी|दुपारी|रात्री|नाही|होय|बरोबर|पुन्हा)/g) || []).length +
+    (lower.match(/\b(maza|mazha|ahe|aahe|ghetli|ghyaychi|duparchi|sakalchi|mala|tumhi|kuthli|konti|barobar|nako|aajoba|aaji)\b/gi) || []).length;
+
+  const hiMatches =
+    (text.match(/(है|हैं|लिया|ली|मुझे|दवा|गोली|दादाजी|दादीजी|मेरा|मेरी|नाम|सुबह|दोपहर|रात|चक्कर|दर्द|नहीं|हाँ)/g) || []).length +
+    (lower.match(/\b(mera|meri|naam|hain|dawa|goli|dada|dadi|nana|nani|chakkar|dard|haan|nahi|subah|dophar|raat|khana|baad|pehle|unhe|unko|lakwa|bukhar|takleef|dobara|galat|sahi)\b/gi) || []).length;
+
+  if (mrMatches >= 1 && mrMatches >= hiMatches) return 'mr-IN';
+  if (hiMatches >= 1 || /[\u0900-\u097F]/.test(text)) return 'hi-IN';
+
+  // Switch back to en-IN on clear multi-word English sentences
+  const enWords = (lower.match(/\b(this|that|please|take|check|medicine|tablet|strip|morning|afternoon|night|days|week|month|yes|correct|wrong|retry|confirm|my|name|number|email|phone|for|grandfather|grandmother|father|mother)\b/gi) || []).length;
+  if (enWords >= 2 && currentLang !== 'en-IN') {
     return 'en-IN';
   }
 

@@ -1,4 +1,5 @@
 import { PrescriptionItem } from '../data/prescriptions';
+import { normalizeIndicForParsing } from './indicNormalizer';
 
 export type VoiceIntentType =
   | 'IDENTIFY_PILL'
@@ -165,7 +166,8 @@ function bestFuzzyMatchAgainstList(
   candidates: string[],
   threshold = 0.72
 ): { matched: string | null; score: number } {
-  const normalized = utterance
+  const expanded = normalizeIndicForParsing(utterance);
+  const normalized = expanded
     .toLowerCase()
     .replace(/[^\p{L}\p{N}\s]/gu, ' ')
     .replace(/\s+/g, ' ')
@@ -174,6 +176,7 @@ function bestFuzzyMatchAgainstList(
   if (!normalized) return { matched: null, score: 0 };
 
   const tokens = normalized.split(' ');
+  const tokenSet = new Set(tokens);
   let bestCandidate: string | null = null;
   let bestScore = 0;
 
@@ -181,8 +184,23 @@ function bestFuzzyMatchAgainstList(
     const cand = rawCand.toLowerCase().trim();
     if (!cand) continue;
 
-    if (normalized.includes(cand)) {
-      const directScore = cand.length >= 3 ? 0.98 : 0.92;
+    // Never confuse "1 week" / "2 weeks" duration with "weak" symptom!
+    if (cand === 'weak' && /\b(\d+|one|two|three|ek|do|teen)\s+weeks?\b/i.test(normalized)) {
+      continue;
+    }
+
+    // Strict word-boundary match for short tokens (<=4 chars) so "have"≠"ha", "khana"≠"na", "stroke"≠"ok"
+    if (cand.includes(' ') || cand.length >= 5) {
+      if (normalized.includes(cand)) {
+        const directScore = 0.98;
+        if (directScore > bestScore) {
+          bestScore = directScore;
+          bestCandidate = rawCand;
+        }
+        continue;
+      }
+    } else if (tokenSet.has(cand)) {
+      const directScore = cand.length >= 3 ? 0.96 : 0.92;
       if (directScore > bestScore) {
         bestScore = directScore;
         bestCandidate = rawCand;
@@ -190,7 +208,10 @@ function bestFuzzyMatchAgainstList(
       continue;
     }
 
+    if (cand.length <= 3) continue; // Never fuzzy-match 2-3 letter tokens against longer words
+
     for (let i = 0; i < tokens.length; i++) {
+      if (cand === 'weak' && tokens[i] === 'week') continue;
       const tokenSim = levenshteinSimilarity(tokens[i], cand);
       if (tokenSim > bestScore) {
         bestScore = tokenSim;
@@ -329,7 +350,7 @@ export function parsePatientUtterance(
   if (bestMed || identifyTrigger.matched) {
     return {
       intent: 'IDENTIFY_PILL',
-      matchedPrescription: bestMed || activeScheduledMed || prescriptions[1] || prescriptions[0] || null,
+      matchedPrescription: bestMed || activeScheduledMed || prescriptions[0] || null,
       matchedSymptom: null,
       matchedKeywords: [
         ...(matchedMedKeyword ? [matchedMedKeyword] : []),

@@ -1,4 +1,5 @@
 import { scoreAgainstVocabulary } from './medicalVocabulary';
+import { formatTextForNaturalSpeech } from './indicNormalizer';
 
 export type SupportedLanguage = 'en-IN' | 'hi-IN' | 'mr-IN';
 
@@ -67,7 +68,7 @@ export class VoiceEngine {
     }
   }
 
-  private resetBuffers() {
+  public resetBuffers() {
     this.clearSilenceTimer();
     this.committedBuffer = '';
     this.interimBuffer = '';
@@ -177,8 +178,15 @@ export class VoiceEngine {
     this.recognition.onerror = (event: any) => {
       const err = event?.error || 'unknown';
       if (err === 'network') {
+        this.fastFailStreak++;
+        if (this.fastFailStreak >= 3) {
+          this.shouldKeepListening = false;
+        }
+        this.isListening = false;
         this.onStatusCallback?.('IDLE', 'Speech service unreachable (needs internet) — use Type mode');
       } else if (err === 'audio-capture') {
+        this.shouldKeepListening = false;
+        this.isListening = false;
         this.onStatusCallback?.('IDLE', 'No microphone found — use Type mode');
       }
       if (err === 'not-allowed' || err === 'service-not-allowed') {
@@ -192,7 +200,6 @@ export class VoiceEngine {
       this.isListening = false;
       if (IS_IOS && (this.committedBuffer || this.interimBuffer) && !this.isSpeaking) {
         this.flushNow();
-        return;
       }
 
       if (this.shouldKeepListening && !this.isSpeaking) {
@@ -216,9 +223,51 @@ export class VoiceEngine {
   }
 
   public setLanguage(lang: SupportedLanguage) {
+    const changed = this.language !== lang;
     this.language = lang;
     if (this.recognition) {
       this.recognition.lang = lang;
+      // Restart active recognizer immediately so Chrome switches acoustic model (en-IN <-> hi-IN <-> mr-IN)
+      if (changed && this.isListening && !this.isSpeaking) {
+        try {
+          this.recognition.stop();
+        } catch {
+          // onend will restart with new lang
+        }
+      }
+    }
+  }
+
+  /**
+   * Synchronous user-gesture audio unlock for iOS Safari & Android Chrome
+   * (unlocks AudioContext + HTMLAudioElement + speechSynthesis).
+   */
+  public unlockAudio() {
+    if (typeof window === 'undefined') return;
+    try {
+      const AudioCtx = (window as any).AudioContext || (window as any).webkitAudioContext;
+      if (AudioCtx) {
+        if (!this.chimeCtx || this.chimeCtx.state === 'closed') {
+          this.chimeCtx = new AudioCtx();
+        }
+        if (this.chimeCtx && this.chimeCtx.state === 'suspended') {
+          this.chimeCtx.resume().catch(() => {});
+        }
+      }
+      // Pre-create & truly unlock a single reusable HTMLAudioElement inside the user gesture (required by iOS Home Screen PWA!)
+      if (!this.sharedAudioEl) {
+        const a = new Audio();
+        a.setAttribute('playsinline', 'true');
+        // Tiny 44-byte silent WAV unlocks iOS Safari media playback for future async /api/tts MP3s
+        a.src = 'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
+        a.play().catch(() => {});
+        this.sharedAudioEl = a;
+      }
+      if ('speechSynthesis' in window) {
+        window.speechSynthesis.getVoices?.();
+      }
+    } catch {
+      // ignore
     }
   }
 
@@ -257,20 +306,61 @@ export class VoiceEngine {
   /**
    * Instant barge-in: user taps the orb while AI is speaking to cut TTS and start listening immediately.
    */
+  private speechToken = 0;
+  private chimeCtx: AudioContext | null = null;
+  private sharedAudioEl: HTMLAudioElement | null = null;
+  private activeTtsAudio: HTMLAudioElement | null = null;
+  private activeTtsObjectUrl: string | null = null;
+
+  private stopActiveTtsAudio() {
+    if (this.activeTtsAudio) {
+      try {
+        this.activeTtsAudio.onended = null;
+        this.activeTtsAudio.onerror = null;
+        this.activeTtsAudio.pause();
+        this.activeTtsAudio.currentTime = 0;
+      } catch {
+        // ignore
+      }
+      this.activeTtsAudio = null;
+    }
+    if (this.activeTtsObjectUrl) {
+      try {
+        URL.revokeObjectURL(this.activeTtsObjectUrl);
+      } catch {
+        // ignore
+      }
+      this.activeTtsObjectUrl = null;
+    }
+  }
+
   public interruptAndListen() {
+    this.speechToken++;
+    this.unlockAudio();
+    this.stopActiveTtsAudio();
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
       window.speechSynthesis.cancel();
     }
     this.isSpeaking = false;
+    this.ignoreUntilMs = Date.now() + 200;
     this.resetBuffers();
     this.shouldKeepListening = true;
-    this.onStatusCallback?.('LISTENING', 'Listening live — speak now');
     this.startListening();
   }
 
   public stopListening() {
+    this.speechToken++;
+    this.stopActiveTtsAudio();
     this.shouldKeepListening = false;
+    this.isSpeaking = false;
     this.resetBuffers();
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      try {
+        window.speechSynthesis.cancel();
+      } catch {
+        // Ignore
+      }
+    }
     if (this.recognition && this.isListening) {
       try {
         this.recognition.stop();
@@ -279,9 +369,7 @@ export class VoiceEngine {
       }
     }
     this.isListening = false;
-    if (!this.isSpeaking) {
-      this.onStatusCallback?.('IDLE');
-    }
+    this.onStatusCallback?.('IDLE');
   }
 
   public playChime(urgent = false): void {
@@ -290,7 +378,13 @@ export class VoiceEngine {
     if (!AudioCtx) return;
 
     try {
-      const ctx = new AudioCtx();
+      if (!this.chimeCtx || this.chimeCtx.state === 'closed') {
+        this.chimeCtx = new AudioCtx();
+      }
+      const ctx = this.chimeCtx!;
+      if (ctx.state === 'suspended') {
+        ctx.resume().catch(() => {});
+      }
       const notes = urgent ? [880, 987.77, 880, 1174.66] : [523.25, 659.25, 783.99];
       notes.forEach((freq, idx) => {
         const osc = ctx.createOscillator();
@@ -313,29 +407,30 @@ export class VoiceEngine {
   }
 
   /**
-   * Low-latency turn-taking:
-   * On non-iOS browsers we keep the mic stream warm (just ignoring echo while `isSpeaking = true`)
-   * so the millisecond TTS ends, the mic is ALREADY open with 0ms hardware cold-start delay!
+   * Humanized Indian Neural TTS (/api/tts: Neerja en-IN, Swara hi-IN/Hinglish, Aarohi mr-IN)
+   * with strict half-duplex echo lock & automatic offline browser speechSynthesis fallback.
    */
   public speakAndListen(
     text: string,
     langOverride?: SupportedLanguage,
     keepListeningAfter = true
   ): Promise<void> {
+    const token = ++this.speechToken;
     this.lastSpokenText = text;
     if (langOverride) this.language = langOverride;
+    const spokenText = formatTextForNaturalSpeech(text, this.language);
     this.resetBuffers();
+    this.stopActiveTtsAudio();
 
     return new Promise((resolve) => {
-      if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
-        if (keepListeningAfter) this.startListening();
+      if (typeof window === 'undefined') {
         resolve();
         return;
       }
 
       this.isSpeaking = true;
-      // Only stop hardware mic on iOS where audio session conflicts with TTS; on desktop/Android keep it warm!
-      if (IS_IOS && this.recognition && this.isListening) {
+      // Strict half-duplex echo lock on ALL platforms: pause mic while nurse speaks so speakers never self-trigger!
+      if (this.recognition && this.isListening) {
         try {
           this.recognition.stop();
         } catch {
@@ -348,70 +443,133 @@ export class VoiceEngine {
       const finish = () => {
         if (resolved) return;
         resolved = true;
+        this.stopActiveTtsAudio();
+        if (token !== this.speechToken) {
+          resolve();
+          return;
+        }
         this.isSpeaking = false;
-        this.ignoreUntilMs = Date.now() + 380; // Ignore speaker tail echo for 380ms
+        this.ignoreUntilMs = Date.now() + 350;
         this.resetBuffers();
         if (keepListeningAfter) {
           this.shouldKeepListening = true;
-          this.onStatusCallback?.('LISTENING', 'Listening live — speak now');
-          if (!this.isListening) {
+          // NEVER fake 'LISTENING' before recognition.onstart actually fires!
+          if (this.isListening) {
+            this.onStatusCallback?.('LISTENING', 'Listening live — speak now');
+          } else {
+            this.onStatusCallback?.('IDLE', 'Tap Mic to speak');
             setTimeout(() => {
-              if (this.shouldKeepListening && !this.isSpeaking && !this.isListening) {
-                this.startListening();
+              if (token === this.speechToken && this.shouldKeepListening && !this.isSpeaking && !this.isListening) {
+                try {
+                  this.recognition.lang = this.language;
+                  this.recognition.start();
+                } catch {
+                  // iOS Safari may require a user tap — badge truthfully stays 'Ready / Tap Mic'
+                  this.onStatusCallback?.('IDLE', 'Tap green Mic button to speak');
+                }
               }
-            }, 180);
+            }, 140);
           }
         } else {
+          this.shouldKeepListening = false;
+          this.isListening = false;
           this.onStatusCallback?.('IDLE');
         }
         resolve();
       };
 
-      try {
-        window.speechSynthesis.cancel();
-        const utterance = new SpeechSynthesisUtterance(text);
-        utterance.lang = this.language;
-        utterance.rate = 0.98; // Natural, crisp pace
-        utterance.pitch = 1.0;
-        utterance.volume = 1.0;
+      const speakWithBrowserFallback = () => {
+        if (resolved || token !== this.speechToken) return;
+        if (!('speechSynthesis' in window)) {
+          finish();
+          return;
+        }
+        try {
+          window.speechSynthesis.cancel();
+          setTimeout(() => {
+            if (resolved || token !== this.speechToken) return;
+            const utterance = new SpeechSynthesisUtterance(spokenText);
+            utterance.lang = this.language;
+            utterance.rate = 0.96;
+            utterance.pitch = 1.0;
+            utterance.volume = 1.0;
 
-        const voices = window.speechSynthesis.getVoices?.() || [];
-        const targetPrefix = this.language.toLowerCase();
-        const langBase = targetPrefix.split('-')[0];
-        const matchingLangVoices = voices.filter(
-          (v) =>
-            v.lang.toLowerCase() === targetPrefix ||
-            v.lang.toLowerCase().startsWith(langBase)
-        );
-        // Prefer a consistent warm female nurse voice across English, Hindi, and Marathi
-        const femaleNurseVoice = matchingLangVoices.find((v) =>
-          /female|heera|kalpana|swara|lekha|veena|samantha|zira|google हिन्दी|google मराठी/i.test(
-            v.name
-          )
-        );
-        const bestVoice = femaleNurseVoice || matchingLangVoices[0];
-        if (bestVoice) utterance.voice = bestVoice;
+            const voices = window.speechSynthesis.getVoices?.() || [];
+            const targetPrefix = this.language.toLowerCase();
+            const langBase = targetPrefix.split('-')[0];
+            // Strictly prefer exact Indian locale (en-IN / hi-IN / mr-IN) BEFORE falling back to generic en-US
+            const exactVoices = voices.filter((v) => v.lang.toLowerCase() === targetPrefix);
+            const baseVoices = voices.filter((v) => v.lang.toLowerCase().startsWith(langBase));
+            const pool = exactVoices.length ? exactVoices : baseVoices;
+            const preferredIndianFemale = pool.find((v) =>
+              /neerja|swara|aarohi|heera|kalpana|lekha|veena|google हिन्दी|google मराठी|indian|female/i.test(
+                v.name
+              )
+            );
+            const bestVoice = preferredIndianFemale || pool[0];
+            if (bestVoice) utterance.voice = bestVoice;
 
-        utterance.onend = finish;
-        utterance.onerror = finish;
-        window.speechSynthesis.speak(utterance);
+            utterance.onend = finish;
+            utterance.onerror = finish;
+            window.speechSynthesis.speak(utterance);
 
-        // Watchdog: only force-finish if TTS is genuinely stuck. Never open the mic mid-sentence.
-        const startedAt = Date.now();
-        const fallbackMs = Math.max(2500, Math.min(12000, text.length * 75));
-        const watchdog = () => {
-          if (resolved) return;
-          const stuck = Date.now() - startedAt > 45000;
-          if (!stuck && window.speechSynthesis.speaking) {
-            setTimeout(watchdog, 1500);
+            const startedAt = Date.now();
+            const fallbackMs = Math.max(2500, Math.min(12000, spokenText.length * 75));
+            const watchdog = () => {
+              if (resolved || token !== this.speechToken) return;
+              const stuck = Date.now() - startedAt > 45000;
+              if (!stuck && window.speechSynthesis.speaking) {
+                setTimeout(watchdog, 1500);
+                return;
+              }
+              finish();
+            };
+            setTimeout(watchdog, fallbackMs);
+          }, 40);
+        } catch {
+          finish();
+        }
+      };
+
+      // Try Zero-Key Neural Indian TTS (/api/tts) with snappy 1.8s timeout so mobile never lags
+      const ctrl = new AbortController();
+      const fetchTimer = setTimeout(() => ctrl.abort(), 1800);
+      fetch('/api/tts', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text: spokenText, lang: this.language }),
+        signal: ctrl.signal,
+      })
+        .then(async (res) => {
+          clearTimeout(fetchTimer);
+          if (!res.ok || resolved || token !== this.speechToken) {
+            speakWithBrowserFallback();
             return;
           }
-          finish();
-        };
-        setTimeout(watchdog, fallbackMs);
-      } catch {
-        finish();
-      }
+          const blob = await res.blob();
+          if (!blob.size || resolved || token !== this.speechToken) {
+            speakWithBrowserFallback();
+            return;
+          }
+          const url = URL.createObjectURL(blob);
+          this.activeTtsObjectUrl = url;
+          const audio = this.sharedAudioEl || new Audio();
+          audio.src = url;
+          this.activeTtsAudio = audio;
+          audio.onended = finish;
+          audio.onerror = () => {
+            this.stopActiveTtsAudio();
+            speakWithBrowserFallback();
+          };
+          audio.play().catch(() => {
+            this.stopActiveTtsAudio();
+            speakWithBrowserFallback();
+          });
+        })
+        .catch(() => {
+          clearTimeout(fetchTimer);
+          speakWithBrowserFallback();
+        });
     });
   }
 

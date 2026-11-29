@@ -19,12 +19,12 @@ export function parseCaregiverTeachSpeech(transcript: string): ParsedCaregiverTe
   const text = transcript.trim();
   const lower = text.toLowerCase();
 
-  // Extract dosage (e.g. "100 mg", "500mg", "5 mg", "75 mg", "40 mg")
+  // Extract dosage (e.g. "100 mg", "500mg", "5 mg", "75 mg", "40 mg") — never invent a default dosage
   const dosageMatch = text.match(/(\d+(?:\.\d+)?\s*(?:mg|mcg|ml|g))/i);
-  const dosage = dosageMatch ? dosageMatch[1].replace(/\s+/g, ' ').trim() : '100 mg';
+  const dosage = dosageMatch ? dosageMatch[1].replace(/\s+/g, ' ').trim() : '';
 
   // Extract medicine name: look after "this is" / "yeh" / "medicine" or first capitalized/brand token
-  let name = 'Custom Medicine';
+  let name = '';
   const afterThisIs = text.match(/(?:this is|yeh|medicine is|tablet is|called|naam)\s+([a-zA-Z0-9\-]+(?:\s+[a-zA-Z0-9\-]+)?)/i);
   if (afterThisIs && afterThisIs[1]) {
     name = afterThisIs[1]
@@ -39,7 +39,7 @@ export function parseCaregiverTeachSpeech(transcript: string): ParsedCaregiverTe
       if (firstWords) name = firstWords;
     }
   }
-  if (!name) name = 'Zerodol-MR';
+  if (!name) name = 'Scanned Medicine';
 
   // Extract slot & scheduled time
   let slot: DoseSlot = 'Afternoon';
@@ -243,6 +243,15 @@ export function extractVisualSignatureFromCanvas(canvas: HTMLCanvasElement): {
 /**
  * Helper to create a complete PrescriptionItem from caregiver voice + live camera capture.
  */
+const GENERIC_PACKAGING_WORDS = new Set([
+  'TABLETS', 'TABLET', 'CAPSULES', 'CAPSULE', 'EACH', 'CONTAINS', 'COATED', 'FILM',
+  'STORE', 'PLACE', 'DRY', 'PROTECTED', 'LIGHT', 'MOISTURE', 'KEEP', 'OUT', 'REACH',
+  'CHILDREN', 'DOSAGE', 'DIRECTED', 'PHYSICIAN', 'INDIA', 'MADE', 'MARKETED', 'MFG',
+  'EXP', 'BATCH', 'MRP', 'INCL', 'ALL', 'TAXES', 'PER', 'TABS', 'CAPS', 'PVT', 'LTD',
+  'PRIVATE', 'LIMITED', 'HEALTHCARE', 'PHARMA', 'PHARMACEUTICALS', 'LABORATORIES',
+  'REGD', 'OFF', 'ROAD', 'ESTATE', 'DIST', 'INDIA', 'SCHEDULE', 'CAUTION', 'PRESCRIPTION',
+]);
+
 export function buildTaughtPrescriptionItem(
   parsed: ParsedCaregiverTeach,
   visual: {
@@ -252,11 +261,14 @@ export function buildTaughtPrescriptionItem(
   },
   ocrText: string
 ): PrescriptionItem {
-  const extraOcrTokens = ocrText
+  const expanded = ocrText
     .toUpperCase()
-    .split(/[^A-Z0-9]+/)
-    .filter((t) => t.length >= 3)
-    .slice(0, 6);
+    .replace(/([A-Z]{3,})(\d+(?:\.\d+)?(?:MG|MCG|ML|IU|G)\b)/g, '$1 $2');
+  const extraOcrTokens = expanded
+    .split(/[^A-Z0-9\-]+/)
+    .map((t) => t.replace(/^-+|-+$/g, ''))
+    .filter((t) => t.length >= 3 && !GENERIC_PACKAGING_WORDS.has(t))
+    .slice(0, 24);
 
   return {
     id: `med-taught-${Date.now()}`,
@@ -271,11 +283,13 @@ export function buildTaughtPrescriptionItem(
     doseInstruction: parsed.doseInstruction,
     aliases: Array.from(new Set([...parsed.aliases, visual.stripColor])),
     ocrKeywords: Array.from(
-      new Set([
-        parsed.name.toUpperCase(),
-        parsed.dosage.toUpperCase(),
-        ...extraOcrTokens,
-      ])
+      new Set(
+        [
+          parsed.name.toUpperCase(),
+          parsed.dosage ? parsed.dosage.toUpperCase() : '',
+          ...extraOcrTokens,
+        ].filter(Boolean)
+      )
     ),
     spokenHintHiEn: `${parsed.slot} ki ${visual.stripLabel} ${parsed.name} ${parsed.dosage} (${parsed.purpose})`,
     spokenHintMrEn: `${parsed.slot} chi ${visual.stripLabel} ${parsed.name} ${parsed.dosage} (${parsed.purpose})`,
