@@ -30,9 +30,13 @@ async function checkPpOcrBackend(): Promise<boolean> {
     const t = setTimeout(() => ctrl.abort(), 2000);
     const res = await fetch('/api/health', { signal: ctrl.signal });
     clearTimeout(t);
-    if (res.ok) {
-      ppOcrAvailable = true;
-      return true;
+    const ct = res.headers.get('content-type') || '';
+    if (res.ok && ct.includes('application/json')) {
+      const data = await res.json();
+      if (data?.status === 'ok' && data?.engine === 'pp-ocrv4-onnx') {
+        ppOcrAvailable = true;
+        return true;
+      }
     }
   } catch {
     // ignore

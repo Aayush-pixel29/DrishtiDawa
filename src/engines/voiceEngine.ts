@@ -48,6 +48,7 @@ export class VoiceEngine {
         this.isSupported = true;
         this.initRecognition(SpeechRecognitionCtor);
       }
+      this.probeNeuralTtsOnce();
     }
   }
 
@@ -311,6 +312,24 @@ export class VoiceEngine {
   private sharedAudioEl: HTMLAudioElement | null = null;
   private activeTtsAudio: HTMLAudioElement | null = null;
   private activeTtsObjectUrl: string | null = null;
+  private neuralTtsAvailable: boolean | null = null;
+
+  private probeNeuralTtsOnce() {
+    if (this.neuralTtsAvailable !== null || typeof fetch === 'undefined') return;
+    fetch('/api/health')
+      .then(async (res) => {
+        const ct = res.headers.get('content-type') || '';
+        if (res.ok && ct.includes('application/json')) {
+          const data = await res.json();
+          this.neuralTtsAvailable = data?.tts === 'edge-neural-indian';
+          return;
+        }
+        this.neuralTtsAvailable = false;
+      })
+      .catch(() => {
+        this.neuralTtsAvailable = false;
+      });
+  }
 
   private stopActiveTtsAudio() {
     if (this.activeTtsAudio) {
@@ -478,60 +497,73 @@ export class VoiceEngine {
         resolve();
       };
 
-      const speakWithBrowserFallback = () => {
-        if (resolved || token !== this.speechToken) return;
+      let fallbackStarted = false;
+      const speakWithBrowserFallback = (sync = false) => {
+        if (fallbackStarted || resolved || token !== this.speechToken) return;
+        fallbackStarted = true;
         if (!('speechSynthesis' in window)) {
           finish();
           return;
         }
+        const runSpeak = () => {
+          if (resolved || token !== this.speechToken) return;
+          const utterance = new SpeechSynthesisUtterance(spokenText);
+          utterance.lang = this.language;
+          utterance.rate = 0.96;
+          utterance.pitch = 1.0;
+          utterance.volume = 1.0;
+
+          const voices = window.speechSynthesis.getVoices?.() || [];
+          const targetPrefix = this.language.toLowerCase();
+          const langBase = targetPrefix.split('-')[0];
+          const exactVoices = voices.filter((v) => v.lang.toLowerCase() === targetPrefix);
+          const baseVoices = voices.filter((v) => v.lang.toLowerCase().startsWith(langBase));
+          const pool = exactVoices.length ? exactVoices : baseVoices;
+          const preferredIndianFemale = pool.find((v) =>
+            /neerja|swara|aarohi|heera|kalpana|lekha|veena|google हिन्दी|google मराठी|indian|female/i.test(
+              v.name
+            )
+          );
+          const bestVoice = preferredIndianFemale || pool[0];
+          if (bestVoice) utterance.voice = bestVoice;
+
+          utterance.onend = finish;
+          utterance.onerror = finish;
+          window.speechSynthesis.speak(utterance);
+
+          const startedAt = Date.now();
+          const fallbackMs = Math.max(2500, Math.min(12000, spokenText.length * 75));
+          const watchdog = () => {
+            if (resolved || token !== this.speechToken) return;
+            const stuck = Date.now() - startedAt > 45000;
+            if (!stuck && window.speechSynthesis.speaking) {
+              setTimeout(watchdog, 1500);
+              return;
+            }
+            finish();
+          };
+          setTimeout(watchdog, fallbackMs);
+        };
         try {
           window.speechSynthesis.cancel();
-          setTimeout(() => {
-            if (resolved || token !== this.speechToken) return;
-            const utterance = new SpeechSynthesisUtterance(spokenText);
-            utterance.lang = this.language;
-            utterance.rate = 0.96;
-            utterance.pitch = 1.0;
-            utterance.volume = 1.0;
-
-            const voices = window.speechSynthesis.getVoices?.() || [];
-            const targetPrefix = this.language.toLowerCase();
-            const langBase = targetPrefix.split('-')[0];
-            // Strictly prefer exact Indian locale (en-IN / hi-IN / mr-IN) BEFORE falling back to generic en-US
-            const exactVoices = voices.filter((v) => v.lang.toLowerCase() === targetPrefix);
-            const baseVoices = voices.filter((v) => v.lang.toLowerCase().startsWith(langBase));
-            const pool = exactVoices.length ? exactVoices : baseVoices;
-            const preferredIndianFemale = pool.find((v) =>
-              /neerja|swara|aarohi|heera|kalpana|lekha|veena|google हिन्दी|google मराठी|indian|female/i.test(
-                v.name
-              )
-            );
-            const bestVoice = preferredIndianFemale || pool[0];
-            if (bestVoice) utterance.voice = bestVoice;
-
-            utterance.onend = finish;
-            utterance.onerror = finish;
-            window.speechSynthesis.speak(utterance);
-
-            const startedAt = Date.now();
-            const fallbackMs = Math.max(2500, Math.min(12000, spokenText.length * 75));
-            const watchdog = () => {
-              if (resolved || token !== this.speechToken) return;
-              const stuck = Date.now() - startedAt > 45000;
-              if (!stuck && window.speechSynthesis.speaking) {
-                setTimeout(watchdog, 1500);
-                return;
-              }
-              finish();
-            };
-            setTimeout(watchdog, fallbackMs);
-          }, 40);
+          if (sync) {
+            runSpeak();
+          } else {
+            setTimeout(runSpeak, 40);
+          }
         } catch {
           finish();
         }
       };
 
-      // Try Zero-Key Neural Indian TTS (/api/tts) with snappy 1.8s timeout so mobile never lags
+      // Probe /api/health JSON once; if running on static host (e.g. Firebase Hosting) without /api/tts,
+      // speak synchronously via browser TTS so iPhone Safari never mutes and never double-speaks!
+      this.probeNeuralTtsOnce();
+      if (this.neuralTtsAvailable === false) {
+        speakWithBrowserFallback(true);
+        return;
+      }
+
       const ctrl = new AbortController();
       const fetchTimer = setTimeout(() => ctrl.abort(), 1800);
       fetch('/api/tts', {
@@ -542,13 +574,16 @@ export class VoiceEngine {
       })
         .then(async (res) => {
           clearTimeout(fetchTimer);
-          if (!res.ok || resolved || token !== this.speechToken) {
-            speakWithBrowserFallback();
+          const ct = res.headers.get('content-type') || '';
+          if (!res.ok || !ct.includes('audio/') || resolved || token !== this.speechToken) {
+            if (!ct.includes('audio/')) this.neuralTtsAvailable = false;
+            speakWithBrowserFallback(false);
             return;
           }
+          this.neuralTtsAvailable = true;
           const blob = await res.blob();
           if (!blob.size || resolved || token !== this.speechToken) {
-            speakWithBrowserFallback();
+            speakWithBrowserFallback(false);
             return;
           }
           const url = URL.createObjectURL(blob);
@@ -559,16 +594,16 @@ export class VoiceEngine {
           audio.onended = finish;
           audio.onerror = () => {
             this.stopActiveTtsAudio();
-            speakWithBrowserFallback();
+            speakWithBrowserFallback(false);
           };
           audio.play().catch(() => {
             this.stopActiveTtsAudio();
-            speakWithBrowserFallback();
+            speakWithBrowserFallback(false);
           });
         })
         .catch(() => {
           clearTimeout(fetchTimer);
-          speakWithBrowserFallback();
+          speakWithBrowserFallback(false);
         });
     });
   }

@@ -972,25 +972,29 @@ export default function App() {
 
       if (currentStage === 'SETUP_CONTACT') {
         const contact = parseContactSpeech(text, p.caregiverName);
-        const foundPhone = contact.formattedPhone || contact.phone || (singleEditRef.current ? '' : p.caregiverPhone);
-        const foundEmail = contact.email || (singleEditRef.current ? '' : p.caregiverEmail);
+        const validNewPhone = contact.phone && contact.phone.replace(/\D/g, '').length >= 10
+          ? contact.formattedPhone || contact.phone
+          : '';
+        const validNewEmail = contact.email && contact.email.includes('@') ? contact.email : '';
 
-        if (!foundPhone && !foundEmail) {
+        if (!validNewPhone && !validNewEmail) {
           setLiveCaption('');
           await say(
             detectedLang === 'hi-IN'
-              ? 'फ़ोन नंबर या जीमेल साफ़ सुनाई नहीं दिया। कृपया 10 अंकों का नंबर धीरे बोलें, या कीबोर्ड से टाइप करें।'
-              : 'I did not catch your phone number or Gmail clearly. Say the 10 digits slowly, or tap the keyboard icon.',
+              ? '10 अंकों का फ़ोन नंबर या जीमेल साफ़ सुनाई नहीं दिया। कृपया 10 अंक धीरे बोलें — या कीबोर्ड आइकन पर टाइप करें।'
+              : detectedLang === 'mr-IN'
+              ? '१० अंकी फोन नंबर किंवा जीमेल नीट ऐकू आले नाही. कृपया १० अंक हळू बोला — किंवा कीबोर्डवर टाइप करा.'
+              : 'I did not catch a valid 10-digit phone number or Gmail. Please say the 10 digits slowly, or tap the keyboard icon.',
             detectedLang
           );
           return;
         }
 
-        voiceEngine.setPatienceMs(1200);
+        voiceEngine.setPatienceMs(1600);
         setProfile((prev) => ({
           ...prev,
-          caregiverPhone: foundPhone || prev.caregiverPhone,
-          caregiverEmail: foundEmail || prev.caregiverEmail,
+          caregiverPhone: validNewPhone || prev.caregiverPhone,
+          caregiverEmail: validNewEmail || prev.caregiverEmail,
         }));
         setLiveCaption('');
         if (singleEditRef.current) {
