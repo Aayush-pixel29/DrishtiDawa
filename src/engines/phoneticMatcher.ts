@@ -35,6 +35,16 @@ export const SYMPTOM_KEYWORDS: string[] = [
   'headache',
   'sir dard',
   'takleef',
+  'chest',
+  'seene',
+  'seena',
+  'hurts',
+  'hurt',
+  'breathless',
+  'breathing',
+  'behosh',
+  'faint',
+  'vomiting',
   'चक्कर',
   'घबराहट',
   'दर्द',
@@ -238,6 +248,65 @@ function bestFuzzyMatchAgainstList(
  * Strict Prescription-Locked Phonetic & Hinglish/Marathi-English Intent Parser.
  * Supports combined utterances like: "Goli le liya, par thoda chakkar aa raha hai"
  */
+
+// ---------------------------------------------------------------------------
+// Safety guards for dose-logging and symptom alerts.
+// Fuzzy keyword matching alone is unsafe in a medication context:
+//  - "I did NOT take it" / "which pill should I take?" must never log a dose as taken
+//  - "main" (Hindi "I") must never fuzzy-match "pain"; "chakkar nahi" must never alert the family
+// ---------------------------------------------------------------------------
+const NEGATION_TOKENS = new Set([
+  'not', 'never', 'no', "n't", 'havent', "haven't", 'hasnt', "hasn't", 'didnt', "didn't", 'dont', "don't",
+  'nahi', 'nahin', 'nahee', 'nai', 'nako', 'na', 'mat', 'nahi.', 'नहीं', 'नही', 'नको',
+]);
+const FUTURE_OR_QUESTION_TOKENS = new Set([
+  'will', 'shall', 'should', 'did', 'later', 'yet', 'which', 'what', 'when', 'konsi', 'kaunsi', 'kaun', 'kya', 'konti',
+  'kuthli', 'kay', 'baad', 'nantar', 'कौन', 'कौनसी', 'क्या', 'कोणती', 'काय',
+]);
+const tokenize = (text: string): string[] =>
+  normalizeIndicForParsing(text.toLowerCase())
+    .replace(/[?.,!;:]/g, ' ')
+    .split(/\s+/)
+    .filter(Boolean);
+
+function phraseStartIndexes(tokens: string[], phrase: string, thr = 0.8): number[] {
+  const parts = phrase.toLowerCase().split(/\s+/).filter(Boolean);
+  const out: number[] = [];
+  for (let i = 0; i + parts.length <= tokens.length; i++) {
+    if (parts.every((w, k) => levenshteinSimilarity(tokens[i + k], w) >= thr)) out.push(i);
+  }
+  return out;
+}
+
+/** True when the utterance is a question, a future/hypothetical, or a negation adjacent to the "taken" phrase. */
+function takenClaimIsBlocked(utterance: string, matchedKeyword: string): { blocked: boolean; negated: boolean } {
+  const tokens = tokenize(utterance);
+  const asQuestion = /\?\s*$/.test(utterance.trim()) || tokens.some((t) => FUTURE_OR_QUESTION_TOKENS.has(t));
+  const starts = phraseStartIndexes(tokens, matchedKeyword, 0.75);
+  const len = matchedKeyword.split(/\s+/).length;
+  let negated = false;
+  for (const i of starts) {
+    for (let k = Math.max(0, i - 3); k < i; k++) if (NEGATION_TOKENS.has(tokens[k])) negated = true;
+    if (NEGATION_TOKENS.has(tokens[i + len])) negated = true; // "ghetli nahi", "le li nahi"
+  }
+  return { blocked: asQuestion || negated, negated };
+}
+
+/** A symptom word only counts if it is a real token (short words) and is not negated ("chakkar nahi", "no pain"). */
+function symptomIsGenuine(utterance: string, matchedKeyword: string): boolean {
+  const tokens = tokenize(utterance);
+  const kw = matchedKeyword.toLowerCase();
+  const exact = tokens.map((t, i) => (t === kw ? i : -1)).filter((i) => i >= 0);
+  const starts = kw.length <= 5 ? exact : phraseStartIndexes(tokens, kw, 0.8);
+  if (!starts.length) return false;
+  const len = kw.split(/\s+/).length;
+  return starts.some((i) => {
+    const before = tokens.slice(Math.max(0, i - 2), i);
+    const after = tokens.slice(i + len, i + len + 2);
+    return !before.some((t) => NEGATION_TOKENS.has(t)) && !after.some((t) => NEGATION_TOKENS.has(t));
+  });
+}
+
 export function parsePatientUtterance(
   transcript: string,
   prescriptions: PrescriptionItem[],
@@ -270,8 +339,18 @@ export function parsePatientUtterance(
   }
 
   // 2. Check for symptom keywords AND dose-taken keywords simultaneously
-  const symptomMatch = bestFuzzyMatchAgainstList(clean, SYMPTOM_KEYWORDS, 0.74);
-  const takenMatch = bestFuzzyMatchAgainstList(clean, TAKEN_KEYWORDS, 0.76);
+  const rawSymptom = bestFuzzyMatchAgainstList(clean, SYMPTOM_KEYWORDS, 0.74);
+  const symptomMatch =
+    rawSymptom.matched && symptomIsGenuine(clean, rawSymptom.matched) ? rawSymptom : { matched: null, score: 0 };
+  const rawTaken = bestFuzzyMatchAgainstList(clean, TAKEN_KEYWORDS, 0.76);
+  const takenGuard = rawTaken.matched
+    ? takenClaimIsBlocked(clean, rawTaken.matched)
+    : { blocked: false, negated: false };
+  const takenMatch = takenGuard.blocked ? { matched: null, score: 0 } : rawTaken;
+  // "I did not take it yet" is not a dose, not a command, and not a symptom: ask again, log nothing.
+  if (takenGuard.negated && !symptomMatch.matched) {
+    return { intent: 'UNKNOWN', matchedPrescription: null, matchedSymptom: null, matchedKeywords: [], fuzzyScore: 0.4 };
+  }
 
   // Combined Step 3 Core Flow: "Goli le liya, par thoda chakkar aa raha hai"
   if (takenMatch.matched && symptomMatch.matched) {

@@ -3,6 +3,7 @@ import { extractVisualSignatureFromCanvas } from './caregiverTeachEngine';
 import { compareVisualFingerprints } from './visualFingerprint';
 import { readLabel, sharpnessScore, brightnessScore, DetectedOcrLine } from './ocrEngine';
 import {
+  strengthConflict,
   identifyFromLabel,
   refineUnknownSaltsOnline,
   isSameMedicine,
@@ -150,6 +151,10 @@ export async function verifyHeldStripAgainstTarget(
     }
   }
 
+  // Strength guard: same drug but a different strength (e.g. 10 mg held, 5 mg prescribed) is NOT a match.
+  const strengthMismatch = labelComparison === 'SAME' && strengthConflict(target.dosage, identification.salts);
+  if (strengthMismatch) labelComparison = 'DIFFERENT';
+
   let hsvDistance = 0.18;
   let visualSim = 0.85;
   if (target.visualSignature?.fingerprint && liveVisual.visualSignature.fingerprint) {
@@ -190,10 +195,11 @@ export async function verifyHeldStripAgainstTarget(
   }
 
   if (isWrongMedicine) {
-    const detectedLabel =
-      identification.brandName ||
-      identification.salts[0]?.name ||
-      liveVisual.visualSignature.dominantColorLabel;
+    const detectedLabel = strengthMismatch
+      ? `${identification.salts[0].name} ${identification.salts[0].strength} (a different strength)`
+      : identification.brandName ||
+        identification.salts[0]?.name ||
+        liveVisual.visualSignature.dominantColorLabel;
 
     const otherMed =
       allPrescriptions.find((p) => {
@@ -232,11 +238,6 @@ export async function verifyHeldStripAgainstTarget(
   }
 
   const truthDesc = describeIdentification(identification, lang);
-  const labelUnread = labelComparison === 'UNKNOWN';
-  const tentative =
-    lang === 'hi-IN'
-      ? `मुझे ${liveVisual.visualSignature.dominantColorLabel} रंग की पट्टी दिख रही है जो आपकी ${target.name} ${target.dosage} (${target.stripLabel}) जैसी है, लेकिन नाम साफ़ पढ़ नहीं पा रही। मैं अंदाज़े से पुष्टि नहीं करूँगी। कृपया पत्ते को थोड़ा और पास या रोशनी में रखकर दोबारा "चेक" बोलिए।`
-      : `I can see a ${liveVisual.visualSignature.dominantColorLabel} strip matching the colour of your ${target.name} ${target.dosage}, but I cannot read the printed name clearly. Please hold the printed side steady under light and say Check again.`;
   const speech =
     lang === 'hi-IN'
       ? `बिल्कुल सही! यह ${target.name} ${target.dosage} (${target.stripLabel}) है। ${truthDesc ? truthDesc + ' ' : ''}${target.doseInstruction || 'पानी के साथ 1 गोली ले सकते हैं।'} लेने के बाद बताइएगा, या कोई तकलीफ़ हो तो तुरंत बोलिएगा।`
@@ -250,10 +251,8 @@ export async function verifyHeldStripAgainstTarget(
     identification,
     matchedPrescription: target,
     hsvDistance,
-    confidence: labelUnread
-      ? Math.min(0.65, identification.confidence || 0.65)
-      : Math.max(0.9, identification.confidence),
-    verdictSpeech: labelUnread ? tentative : speech,
+    confidence: Math.max(0.9, identification.confidence),
+    verdictSpeech: speech,
     annotatedImage: ocrRes.annotatedImage,
     detectedLines: ocrRes.detectedLines,
   };

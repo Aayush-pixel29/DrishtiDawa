@@ -279,7 +279,7 @@ const LABEL_STOPWORDS = new Set(
     'PROTECT LIGHT MOISTURE BELOW TEMPERATURE DOSAGE DIRECTED PHYSICIAN KEEP OUT REACH CHILDREN ' +
     'LTD LIMITED PVT PRIVATE LABORATORIES LABS PHARMA PHARMACEUTICALS INDIA MANUFACTURED MARKETED ' +
     'BY FOR AND THE WITH DISPERSIBLE RELEASE SUSTAINED EXTENDED MODIFIED ORAL USE ONLY COLOUR COLOR ' +
-    'TITANIUM DIOXIDE EXCIPIENTS QS STRIP BLISTER RETAIL SALE NOT VETERINARY REGISTERED TRADE MARK ' +
+    'GASTRO RESISTANT GASTRO-RESISTANT ENTERIC TITANIUM DIOXIDE EXCIPIENTS QS STRIP BLISTER RETAIL SALE NOT VETERINARY REGISTERED TRADE MARK ' +
     'HEALTHCARE LIFESCIENCES REDDY CIPLA RXMAXX SHARAB COMP OSHIWARA JOGESWARI VILLAGE SOLAN ROAD ' +
     'MUMBAI ANDHERI SUPREME CHAMBERS VEERA DESAI MAHIMA CHEMIST SIKKIM KANDIVLI ESTATE BLOCK SOUTH ' +
     'DISTRICT BHARIKHOLA JORETHANG BADDY BADDI TEHSIL NALAGARH'
@@ -521,10 +521,45 @@ function guessBrand(
     const isCompLine = /\b\d+\s*(MG|MCG|ML)\b/i.test(lineUpper) || lineUpper.includes('CONTAINS');
     const lineTokens = tokenize(line);
 
+    // "ECOSPRIN75" / "GLYCOMET500": PP-OCR glues the brand to its strength, and tokenize() "repairs" the digits
+    // into letters (500 -> SOO), so read these from the RAW line. 4+ letters, standard pharma dose digits, not a generic salt or OCR noise.
+    const VALID_BRAND_NUMS = new Set([
+      '5', '10', '15', '20', '25', '30', '40', '50', '60', '75', '80', '100',
+      '120', '150', '200', '250', '300', '325', '400', '500', '600', '625', '650', '850', '1000',
+    ]);
+    for (const raw of lineUpper.split(/[^A-Z0-9]+/)) {
+      const bs = /^([A-Z]{4,})(\d{2,4})$/.exec(raw);
+      if (
+        bs &&
+        VALID_BRAND_NUMS.has(bs[2]) &&
+        !SALT_VOCAB[bs[1].toLowerCase()] &&
+        !LABEL_STOPWORDS.has(bs[1]) &&
+        !isFuzzyStopword(bs[1]) &&
+        !saltWords.has(bs[1])
+      ) {
+        let score = 100;
+        if (lineTokens.length <= 2) score += 20;
+        if (isMetaLine) score -= 40;
+        consider(`${titleCase(cleanBrandBase(bs[1]))}-${bs[2]}`, score);
+      }
+    }
+
     for (let i = 0; i < lineTokens.length; i++) {
       const t = lineTokens[i].replace(/_+$/g, '');
       if (!/^[A-Z][A-Z0-9\-]{3,}$/.test(t)) continue;
 
+      // PP-OCR often drops spaces: "TABLETS IP" -> "TABLETSIP", "TABLET CONTAINS" -> "TABLETCONTAINS". Never a brand.
+      {
+        const lettersOnly = t.replace(/[^A-Z]/g, '');
+        if (
+          lettersOnly.length > 5 &&
+          Array.from(LABEL_STOPWORDS).some(
+            (w) => w.length >= 4 && lettersOnly.length > w.length && (lettersOnly.startsWith(w) || lettersOnly.endsWith(w))
+          )
+        ) {
+          continue;
+        }
+      }
       // Reject tokens with embedded dots or batch/date digit mixes like SG.DTJUL.2026EXP.C or AYEMAR2028
       if (t.includes('.') || (/[A-Z]/.test(t) && /\d/.test(t) && !/^[A-Z]{3,}-\d{2,4}$/.test(t))) {
         continue;
@@ -588,8 +623,15 @@ function guessBrand(
   // Fallback if ocrText had no newlines or scored below threshold
   if (!bestFormatted) {
     for (const t of tokens) {
-      const base = t.split('-')[0];
+      const base = cleanBrandBase(t.split('-')[0]);
+      const lettersOnly = base.replace(/[^A-Z]/g, '');
+      const hasGluedStopword =
+        lettersOnly.length > 5 &&
+        Array.from(LABEL_STOPWORDS).some(
+          (w) => w.length >= 4 && lettersOnly.length > w.length && (lettersOnly.startsWith(w) || lettersOnly.endsWith(w))
+        );
       if (
+        !hasGluedStopword &&
         /^[A-Z]{4,}$/.test(base) &&
         !isFuzzyStopword(base) &&
         !saltWords.has(base) &&
@@ -663,7 +705,14 @@ export function identifyFromLabel(
         break;
       }
       const stemClass = classifyByStem(letters);
-      if (stemClass) {
+      const lowerLetters = letters.toLowerCase();
+      const embedsKnownSalt = Array.from(seen).some(
+        (sn) => lowerLetters !== sn && (lowerLetters.includes(sn) || sn.includes(lowerLetters) || levenshteinSimilarity(lowerLetters, sn) >= 0.55)
+      );
+      const packagingJunk = Array.from(LABEL_STOPWORDS).some(
+        (w) => w.length >= 4 && lowerLetters.includes(w.toLowerCase())
+      );
+      if (stemClass && !embedsKnownSalt && !packagingJunk && letters.length <= 18) {
         saltWords.add(tokens[i]);
         if (cIdx === 1) saltWords.add(tokens[i + 1]);
         if (!seen.has(letters.toLowerCase())) {
@@ -754,6 +803,19 @@ export function identifyFromLabel(
     evidence,
     rawText: ocrText,
   };
+}
+
+/**
+ * True when the strip clearly shows a DIFFERENT strength of a single-salt medicine than the prescription
+ * (e.g. Amlodipine 10 mg held while 5 mg is prescribed). Conservative: only judges single-salt, single-number cases.
+ */
+export function strengthConflict(targetDosage: string, salts: Array<{ strength: string | null }>): boolean {
+  if (salts.length !== 1) return false;
+  const nums = (s: string | null | undefined) => (s || '').match(/\d+(?:\.\d+)?/g)?.map(Number) ?? [];
+  const want = nums(targetDosage);
+  const got = nums(salts[0].strength);
+  if (want.length !== 1 || got.length !== 1) return false;
+  return Math.abs(want[0] - got[0]) > 1e-9;
 }
 
 /** True when two identifications share at least one active ingredient or the same brand. */
