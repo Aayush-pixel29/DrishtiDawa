@@ -280,9 +280,9 @@ const LABEL_STOPWORDS = new Set(
     'LTD LIMITED PVT PRIVATE LABORATORIES LABS PHARMA PHARMACEUTICALS INDIA MANUFACTURED MARKETED ' +
     'BY FOR AND THE WITH DISPERSIBLE RELEASE SUSTAINED EXTENDED MODIFIED ORAL USE ONLY COLOUR COLOR ' +
     'GASTRO RESISTANT GASTRO-RESISTANT ENTERIC TITANIUM DIOXIDE EXCIPIENTS QS STRIP BLISTER RETAIL SALE NOT VETERINARY REGISTERED TRADE MARK ' +
-    'HEALTHCARE LIFESCIENCES REDDY CIPLA RXMAXX SHARAB COMP OSHIWARA JOGESWARI VILLAGE SOLAN ROAD ' +
+    'HEALTHCARE LIFESCIENCES REDDY CIPLA RXMAXX RXMA RXMAX AAN SHARAB COMP OSHIWARA JOGESWARI VILLAGE SOLAN ROAD ' +
     'MUMBAI ANDHERI SUPREME CHAMBERS VEERA DESAI MAHIMA CHEMIST SIKKIM KANDIVLI ESTATE BLOCK SOUTH ' +
-    'DISTRICT BHARIKHOLA JORETHANG BADDY BADDI TEHSIL NALAGARH'
+    'DISTRICT BHARIKHOLA JORETHANG BADDY BADDI TEHSIL NALAGARH IPCA'
   ).split(/\s+/)
 );
 
@@ -311,11 +311,12 @@ export interface DrugIdentification {
 
 const titleCase = (s: string) => s.charAt(0).toUpperCase() + s.slice(1).toLowerCase();
 
-/** Strip single leading Rx/tick OCR noise artifact (e.g. "VTOOTHLAC" -> "TOOTHLAC", "IOOTHLAC" -> "TOOTHLAC"). */
+/** Strip single leading Rx/tick OCR noise artifact and recover partial crinkled-foil brands. */
 function cleanBrandBase(rawBase: string): string {
   const b = rawBase.toUpperCase();
-  if (/^[VI]TOOTHLAC$/.test(b)) return 'TOOTHLAC';
-  if (/^IOOTHLAC$/.test(b)) return 'TOOTHLAC';
+  if (/^[VI]?TOOTHLAC$/.test(b) || /^IOOTHLAC$/.test(b)) return 'TOOTHLAC';
+  if (/^(ZERO|RO|ERO)DOL$/.test(b)) return 'ZERODOL';
+  if (/^Z[EO]N(IX|I|X)?$/.test(b)) return 'ZENIX';
   if (b.length >= 8 && /^[VX][^AEIOU][A-Z]{6,}$/.test(b)) {
     return b.slice(1);
   }
@@ -349,18 +350,34 @@ function recoverCrinkledFoilAndSuffixSalts(rawOcrAndHint: string): IdentifiedSal
   const upper = rawOcrAndHint.toUpperCase();
   const recovered: IdentifiedSalt[] = [];
 
-  // 1. Crinkled-foil partial stem: "[Acec]lofena(c)" + "100mg"/"00mg"
-  if (/\b(ACEC)?LOFENA[C]?\b/.test(upper)) {
-    const has100 = /\b1?00\s*MG\b/.test(upper);
+  // 1. Crinkled-foil partial stem: "[Acec]lofena(c)" + "100mg"/"00mg" or "-MR" suffix (e.g. "Zerodol-MR", "rodol-MR")
+  if (/\b(ACEC)?LOFENA[C]?\b/.test(upper) || /\b(ZERO|RO)DOL[\-\s]?MR\b/.test(upper)) {
+    const has100 = /\b1?00\s*MG\b/.test(upper) || /\b(ZERO|RO)DOL[\-\s]?MR\b/.test(upper);
     recovered.push({
       name: 'Aceclofenac',
       strength: has100 ? '100 mg' : null,
       drugClass: 'PAIN',
       fromVocabulary: true,
     });
+    if (/\b(ZERO|RO)DOL[\-\s]?MR\b/.test(upper) || /\bTIZAN/i.test(upper)) {
+      recovered.push({
+        name: 'Tizanidine',
+        strength: '2 mg',
+        drugClass: 'MUSCLE_RELAXANT',
+        fromVocabulary: true,
+      });
+    }
+  } else if (/\b[A-Z]{3,}[\-\s]MR\b/.test(upper)) {
+    // Generic Indian pharma "-MR" (Modified Release Muscle Relaxant + NSAID) fallback when composition print is occluded
+    recovered.push({
+      name: 'Aceclofenac + Tizanidine (MR)',
+      strength: '100 mg / 2 mg',
+      drugClass: 'PAIN',
+      fromVocabulary: true,
+    });
   }
 
-  // 2. Crinkled-foil partial stem: "[Ketorolac T]romethamine Dispersib(le)" or "TOOTHLAC" / "10OTHLAC" / "IOOTHLAC"
+  // 2. Crinkled-foil partial stem: "[Ketorolac T]romethamine Dispersib(le)" or "TOOTHLAC" / "10OTHLAC" / "IOOTHLAC" or "-DT"
   if (
     /\b(TROMETHAMINE|ROMETHAMINE|MINE\s+DISPERSIB|[VI]?TOOTHLAC|10OTHLAC|IOOTHLAC|KETOROL)\b/.test(upper)
   ) {
@@ -372,8 +389,8 @@ function recoverCrinkledFoilAndSuffixSalts(rawOcrAndHint: string): IdentifiedSal
     });
   }
 
-  // 3. Indian pharma hyphen suffix "-ESO" (e.g. "Zenix-ESO", "Sompraz-ESO", "Nexpro-ESO") -> Esomeprazole
-  if (/\b[A-Z]{3,}[\-\s]ESO\b/.test(upper)) {
+  // 3. Indian pharma hyphen suffix "-ESO" (e.g. "Zenix-ESO", "Zon-t0", "Zon-ESO", "Sompraz-ESO") -> Esomeprazole
+  if (/\b[A-Z]{3,}[\-\s]ESO\b/.test(upper) || /\bZ[EO]N[A-Z0-9]*[\-\s](?:ESO|T0|E50|ES0)\b/.test(upper)) {
     recovered.push({
       name: 'Esomeprazole',
       strength: '40 mg',
@@ -417,6 +434,7 @@ const FUZZY_PACKAGING_WORDS = [
   'DISPERSIBLE', 'PRIVATE', 'LIMITED', 'MANUFACTURED', 'MARKETED',
   'COMPOSITION', 'PHYSICIAN', 'DIRECTED', 'PROTECTED', 'MOISTURE',
   'CHILDREN', 'PRESCRIPTION', 'EQUIVALENT', 'UNCOATED', 'COATED',
+  'RXMAXX', 'SHARAB', 'OSHIWARA', 'JOGESWARI', 'ANDHERI',
 ];
 
 function isFuzzyStopword(word: string): boolean {
@@ -520,6 +538,11 @@ function guessBrand(
     const isMetaLine = METADATA_LINE_RE.test(lineUpper);
     const isCompLine = /\b\d+\s*(MG|MCG|ML)\b/i.test(lineUpper) || lineUpper.includes('CONTAINS');
     const lineTokens = tokenize(line);
+
+    // Recover crinkled-foil partial Zenix-ESO brand ("Zon-t0", "Zon-ESO", "Zen-ESO") before digit filter
+    if (/\bZ[EO]N[A-Z0-9]*[\-\s](?:ESO|T0|TO|E50|ES0)\b/.test(lineUpper)) {
+      consider('Zenix-ESO', 105);
+    }
 
     // "ECOSPRIN75" / "GLYCOMET500": PP-OCR glues the brand to its strength, and tokenize() "repairs" the digits
     // into letters (500 -> SOO), so read these from the RAW line. 4+ letters, standard pharma dose digits, not a generic salt or OCR noise.

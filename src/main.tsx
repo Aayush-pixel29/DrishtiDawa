@@ -8,7 +8,7 @@ if ('serviceWorker' in navigator && window.isSecureContext) {
     if ('caches' in window) {
       caches
         .keys()
-        .then((keys) => keys.filter((k) => k !== 'drishtidawa-pwa-v4').forEach((k) => caches.delete(k)))
+        .then((keys) => keys.filter((k) => k !== 'drishtidawa-pwa-v5').forEach((k) => caches.delete(k)))
         .catch(() => {});
     }
     const hadController = Boolean(navigator.serviceWorker.controller);

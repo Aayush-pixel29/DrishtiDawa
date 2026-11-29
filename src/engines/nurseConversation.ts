@@ -85,7 +85,9 @@ export function nurseSay(
       case 'CONFIRM_PILL':
         return vars.medPurpose
           ? `मैंने पत्ता पढ़ा: यह ${vars.medName}${vars.medSalt ? ` (${vars.medSalt})` : ''} है, जो ${vars.medPurpose} के काम आती है। क्या यह सही है? "हाँ" बोलिए, दोबारा स्कैन के लिए "फिर से" बोलिए, या सही नाम बताइए।`
-          : `मुझे ${vars.medColor} पट्टी पर छोटे अक्षर साफ़ नहीं दिखे (${vars.medName})। दोबारा स्कैन करने के लिए "फिर से" बोलिए, या दवा का नाम बोलिए।`;
+          : vars.medName && !/strip|medicine/i.test(vars.medName)
+          ? `मैंने पत्ते पर ${vars.medName}${vars.medSalt ? ` (${vars.medSalt})` : ''} पढ़ा। क्या यह सही है? "हाँ" बोलिए, या दोबारा स्कैन करने के लिए "फिर से" बोलिए।`
+          : `मुझे ${vars.medColor} पट्टी पर छोटे अक्षर साफ़ नहीं दिखे। दोबारा स्कैन करने के लिए "फिर से" बोलिए, या दवा का नाम बोलिए।`;
       case 'ASK_NICKNAME':
         return `बढ़िया! ${pt} आसानी से पहचान सकें, इसके लिए इसे क्या आसान नाम या पहचान दें—जैसे "खाने से पहले वाली लाल पट्टी"?`;
       case 'ASK_DURATION':
@@ -140,6 +142,8 @@ export function nurseSay(
     case 'CONFIRM_PILL':
       return vars.medPurpose
         ? `I read ${vars.medName}${vars.medSalt ? ` (${vars.medSalt})` : ''}, used for ${vars.medPurpose}. Is this correct? Say "Yes", say "Retry" to scan again, or say the right medicine name.`
+        : vars.medName && !/strip|medicine/i.test(vars.medName)
+        ? `I read ${vars.medName}${vars.medSalt ? ` (${vars.medSalt})` : ''} on the strip. Is this correct? Say "Yes", say "Retry" to scan again, or tell me its name.`
         : `I could not read the tiny print clearly on this ${vars.medColor} strip. Say "Retry" to scan again in better light, or tell me its name.`;
     case 'ASK_NICKNAME':
       return `Great! What simple nickname should I tell your ${pt.toLowerCase()}—like "before-lunch red strip" or "afternoon blue tablet"?`;

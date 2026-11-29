@@ -399,13 +399,15 @@ export function rotateCanvas(src: HTMLCanvasElement, degrees: 0 | 90 | 180 | 270
 }
 
 /**
- * Downscales longest edge to maxDim (default 920px) and applies subtle luminance contrast enhancement
- * to flatten metallic foil glare while keeping full RGB color channels intact for PP-OCRv4 ONNX.
+ * Upscales low-res webcam frames (e.g. 640x480 -> 960x720) or downscales huge 4K photos to maxDim (960px)
+ * so tiny 6pt blister print is always crisp for PP-OCRv4 ONNX, and applies gentle glare clamping.
  */
-function enhanceFoilCanvasForPpOcr(src: HTMLCanvasElement, maxDim = 920): HTMLCanvasElement {
+function enhanceFoilCanvasForPpOcr(src: HTMLCanvasElement, maxDim = 960): HTMLCanvasElement {
   const sw = Math.max(1, src.width);
   const sh = Math.max(1, src.height);
-  const scale = Math.max(sw, sh) > maxDim ? maxDim / Math.max(sw, sh) : 1;
+  const maxSide = Math.max(sw, sh);
+  // Upscale 640x480 laptop webcam frames to 960px longest side so vertical/distant text has >=18px glyph height!
+  const scale = maxSide > maxDim ? maxDim / maxSide : maxSide < 840 ? Math.min(1.5, 960 / maxSide) : 1;
   const w = Math.max(1, Math.round(sw * scale));
   const h = Math.max(1, Math.round(sh * scale));
 

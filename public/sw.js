@@ -1,4 +1,4 @@
-const CACHE_NAME = 'drishtidawa-pwa-v4';
+const CACHE_NAME = 'drishtidawa-pwa-v5';
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
