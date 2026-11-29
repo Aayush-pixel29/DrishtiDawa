@@ -1,39 +1,34 @@
-const CACHE_NAME = 'drishtidawa-pwa-v2';
-const CORE_ASSETS = ['/', '/index.html', '/manifest.json', '/icons/icon-192.png', '/icons/icon-512.png'];
+const CACHE_NAME = 'drishtidawa-pwa-v3';
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(CORE_ASSETS)).catch(() => {})
+    caches.keys().then((keys) => Promise.all(keys.map((k) => caches.delete(k)))).catch(() => {})
   );
   self.skipWaiting();
 });
 
 self.addEventListener('activate', (event) => {
   event.waitUntil(
-    caches.keys().then((keys) =>
-      Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k)))
-    )
+    caches.keys()
+      .then((keys) => Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k))))
+      .then(() => self.clients.claim())
   );
-  self.clients.claim();
 });
 
 self.addEventListener('fetch', (event) => {
   const url = new URL(event.request.url);
-  // Never cache live API calls (/api/scan, /api/tts, /api/health)
   if (url.pathname.startsWith('/api/') || event.request.method !== 'GET') return;
 
-  // Network-first for HTML/JS/CSS, fallback to cache when offline
-  event.respondWith(
-    fetch(event.request)
-      .then((res) => {
-        if (res.ok && (url.origin === self.location.origin || url.hostname.includes('jsdelivr'))) {
-          const clone = res.clone();
-          caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone)).catch(() => {});
-        }
-        return res;
-      })
-      .catch(() => caches.match(event.request).then((hit) => hit || caches.match('/index.html')))
-  );
+  // Never serve stale cached HTML, SW, or manifest on iOS/Android Home Screen PWAs
+  if (
+    event.request.mode === 'navigate' ||
+    url.pathname === '/' ||
+    url.pathname === '/index.html' ||
+    url.pathname === '/sw.js' ||
+    url.pathname === '/manifest.json'
+  ) {
+    event.respondWith(fetch(new Request(event.request, { cache: 'no-store' })));
+  }
 });
 
 self.addEventListener('notificationclick', (event) => {

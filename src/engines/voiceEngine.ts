@@ -30,12 +30,13 @@ export class VoiceEngine {
   private onStatusCallback: StatusCallback | null = null;
   private isSupported = false;
 
-  // Patient silence-window utterance buffer (waits for slow/quiet Hindi-English speech)
+  // Patient silence-window utterance buffer (responsive 1.05s/480ms final-grace window)
   private committedBuffer = '';
   private interimBuffer = '';
+  private committedResultIndices = new Set<number>();
   private lastConfidence = 0.91;
   private silenceTimer: ReturnType<typeof setTimeout> | null = null;
-  private patienceMs = IS_IOS ? 1650 : 1850;
+  private patienceMs = IS_IOS ? 1050 : 1150;
   private lastStartAt = 0;
   private fastFailStreak = 0;
   private ignoreUntilMs = 0; // 350ms post-TTS echo guard so AI never hears its own tail voice!
@@ -73,22 +74,36 @@ export class VoiceEngine {
     this.clearSilenceTimer();
     this.committedBuffer = '';
     this.interimBuffer = '';
+    this.committedResultIndices.clear();
   }
 
-  private scheduleFlush() {
+  private scheduleFlush(delayMs?: number) {
     this.clearSilenceTimer();
     this.silenceTimer = setTimeout(() => {
-      this.flushNow();
-    }, this.patienceMs);
+      this.flushNow(false);
+    }, delayMs ?? this.patienceMs);
   }
 
-  public flushNow() {
+  public flushNow(manual = true): boolean {
     this.clearSilenceTimer();
     const fullText = `${this.committedBuffer} ${this.interimBuffer}`.replace(/\s+/g, ' ').trim();
-    if (!fullText || this.isSpeaking) return;
+    if (!fullText || this.isSpeaking) return false;
 
+    const hadInterim = Boolean(this.interimBuffer.trim());
     this.committedBuffer = '';
     this.interimBuffer = '';
+    this.committedResultIndices.clear();
+
+    // If user manually tapped to flush while interim words were still open, abort current Web Speech session
+    // so the browser does not re-emit the same final segment 400ms later!
+    if (manual && hadInterim && this.recognition && this.isListening) {
+      this.ignoreUntilMs = Date.now() + 260;
+      try {
+        this.recognition.abort();
+      } catch {
+        // onend will restart cleanly
+      }
+    }
 
     this.onResultCallback?.({
       transcript: fullText,
@@ -96,6 +111,7 @@ export class VoiceEngine {
       isFinal: true,
       language: this.language,
     });
+    return true;
   }
 
   /**
@@ -137,6 +153,7 @@ export class VoiceEngine {
     this.recognition.onstart = () => {
       this.isListening = true;
       this.lastStartAt = Date.now();
+      this.committedResultIndices.clear();
       if (!this.isSpeaking) {
         this.onStatusCallback?.('LISTENING', 'Listening live — speak now');
       }
@@ -148,14 +165,20 @@ export class VoiceEngine {
       this.fastFailStreak = 0;
 
       let newInterim = '';
+      let sawNewFinal = false;
       for (let i = event.resultIndex; i < event.results.length; ++i) {
         const res = event.results[i];
         const { text, conf } = this.pickBestAlternative(res);
         this.lastConfidence = conf;
 
         if (res.isFinal) {
-          if (text) {
-            this.committedBuffer = `${this.committedBuffer} ${text}`.replace(/\s+/g, ' ').trim();
+          // Deduplicate Android Chrome continuous=true repeated resultIndex emissions
+          if (!this.committedResultIndices.has(i)) {
+            this.committedResultIndices.add(i);
+            if (text) {
+              this.committedBuffer = `${this.committedBuffer} ${text}`.replace(/\s+/g, ' ').trim();
+              sawNewFinal = true;
+            }
           }
         } else {
           newInterim = `${newInterim} ${text}`.replace(/\s+/g, ' ').trim();
@@ -172,7 +195,9 @@ export class VoiceEngine {
           isFinal: false,
           language: this.language,
         });
-        this.scheduleFlush();
+        // Fast final-grace flush: once browser marks utterance final and no interim words trail, commit in 480ms!
+        const flushDelay = sawNewFinal && !newInterim ? Math.min(480, this.patienceMs) : this.patienceMs;
+        this.scheduleFlush(flushDelay);
       }
     };
 
@@ -327,7 +352,7 @@ export class VoiceEngine {
         this.neuralTtsAvailable = false;
       })
       .catch(() => {
-        this.neuralTtsAvailable = false;
+        // Leave null on transient network hiccup so future /api/tts calls can still try
       });
   }
 
@@ -565,7 +590,7 @@ export class VoiceEngine {
       }
 
       const ctrl = new AbortController();
-      const fetchTimer = setTimeout(() => ctrl.abort(), 1800);
+      const fetchTimer = setTimeout(() => ctrl.abort(), 5500);
       fetch('/api/tts', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },

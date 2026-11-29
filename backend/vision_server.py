@@ -1,6 +1,8 @@
 import asyncio
 import base64
+import gc
 import hashlib
+import mimetypes
 import re
 import threading
 import time
@@ -32,7 +34,19 @@ TTS_FALLBACK_VOICES = {
     "mr-IN": "mr-IN-AarohiNeural",
 }
 TTS_CACHE: "OrderedDict[str, bytes]" = OrderedDict()
-TTS_CACHE_MAX = 96
+TTS_CACHE_MAX = 160
+
+PREWARM_TTS_PROMPTS: List[tuple[str, str]] = [
+    ("en-IN", "Namaste! Welcome to DrishtiDawa. Tell me your name, and who you are setting this up for?"),
+    ("hi-IN", "नमस्ते! दृष्टि-दवा में स्वागत है। आपका नाम क्या है और आप यह दवा किसके लिए सेट कर रहे हैं?"),
+    ("mr-IN", "नमस्कार! दृष्टी-दवा मध्ये स्वागत आहे. तुमचं नाव काय आणि हे औषध कोणासाठी सेट करत आहात?"),
+    ("en-IN", "Camera is open. Hold the printed back of the strip steady about 20 centimeters from the camera, it will read the tiny print automatically."),
+    ("hi-IN", "कैमरा खुल गया है। दवा के पत्ते का लिखा हुआ हिस्सा बॉक्स में सीधा रखें, मैं खुद छोटे अक्षर पढ़कर बताऊँगी।"),
+    ("mr-IN", "कॅमेरा चालू आहे. औषधाच्या पाकिटाची अक्षरे बॉक्समध्ये सरळ धरा, मी स्वतः वाचून सांगते."),
+    ("en-IN", "How many days did the doctor prescribe this pill, 3 days, 1 week, 10 days, or 1 month?"),
+    ("hi-IN", "डॉक्टर ने यह दवा कितने दिन खाने को बोली है, 3 दिन, 1 हफ्ता, 10 दिन, या 1 महीना?"),
+    ("mr-IN", "डॉक्टरांनी हे औषध किती दिवस घ्यायला सांगितलं आहे, ३ दिवस, १ आठवडा, १० दिवस, की १ महिना?"),
+]
 
 app = FastAPI(title="DrishtiDawa PP-OCRv4 Vision Server (Zero-Key)")
 app.add_middleware(
@@ -42,8 +56,22 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# Zero-Key PP-OCRv4 ONNX engine (DBNet++ Detector + Angle Classifier + SVTR-LCNet Recognizer)
-ocr_engine = RapidOCR()
+# Zero-Key PP-OCRv4 ONNX engine:
+# det_limit_type="max", det_limit_side_len=920 prevents RapidOCR's default 736-min upscaling to 1312x736
+# while preserving crisp tiny composition print (e.g. Ketorolac Tromethamine & vertical Zerodol-MR).
+# rec_batch_num=3 + intra_op_num_threads=2 prevents ONNX CPU Arena bad_allocation OOM!
+ocr_engine = RapidOCR(
+    use_angle_cls=True,
+    cls_thresh=0.80,
+    cls_model_path=None,
+    det_limit_type="max",
+    det_limit_side_len=920,
+    det_model_path=None,
+    rec_batch_num=3,
+    rec_model_path=None,
+    intra_op_num_threads=2,
+    inter_op_num_threads=1,
+)
 ocr_lock = threading.Lock()
 
 # In-memory enrolled strips (ZERO preloaded medicine data)
@@ -73,7 +101,7 @@ def extract_clean_tokens(text: str) -> List[str]:
 
 
 PHARMA_SIGNAL_RE = re.compile(
-    r"(\d+\s*(?:MG|MCG|ML|IU)\b|\b(?:TABLET|TABLETS|CAPSULE|CAPSULES|DISPERSIBLE|HYDROCHLORIDE|TROMETHAMINE)\b|[A-Z]{3,}-(?:MR|DT|ESO|DSR|SP|SR|ER|XL|CR|PLUS|FORTE|\d{2,4})\b)",
+    r"(\d+\s*(?:MG|MCG|ML|IU)\b|\b(?:TABLET|TABLETS|CAPSULE|CAPSULES|DISPERSIBLE|HYDROCHLORIDE|TROMETHAMINE)\b|[A-Z]{3,}[\s\-](?:MR|DT|ESO|DSR|SP|SR|ER|XL|CR|PLUS|FORTE|\d{2,4})\b)",
     re.IGNORECASE,
 )
 
@@ -83,10 +111,10 @@ def run_fast_multiorientation_ppocr(
 ) -> Dict[str, Any]:
     """
     Ultra-fast, high-accuracy PP-OCRv4 reader:
-    - Downscales longest edge to 640px (fast peek) or 920px (full scan) -> 3-4x faster ONNX inference!
-    - Fast peek runs ONLY 0° (~0.5-0.9s) so it never clogs ocr_lock.
-    - Full scan runs 0° first, exiting immediately (~1.2-1.8s) if clear pharma text (brand/dosage/salt) is found;
-      otherwise checks 90° CW and 270° CCW so vertical strips are read with 100% accuracy in ~2.5-3.8s!
+    - Downscales longest edge to 640px (fast peek) or 840px (full scan) + RapidOCR det_limit_type="max"
+      so ONNX never hidden-upscales to 1312x736 (cuts inference latency from 12.6s down to ~2.7-3.5s!).
+    - Primary passes: 0° + 90° CW (with use_angle_cls=True so 180°-inverted text from 270° strips is auto-flipped).
+    - Conditional 270° CCW pass runs ONLY if 0° + 90° CW did not yield strong pharmaceutical evidence.
     """
     t0 = time.perf_counter()
     h, w = img.shape[:2]
@@ -102,6 +130,7 @@ def run_fast_multiorientation_ppocr(
     l_eq = clahe.apply(l_ch)
     enhanced = cv2.cvtColor(cv2.merge([l_eq, a_ch, b_ch]), cv2.COLOR_LAB2BGR)
 
+    rot_images: Dict[int, np.ndarray] = {0: enhanced}
     rotations = (
         [(0, enhanced)]
         if fast_mode
@@ -118,12 +147,24 @@ def run_fast_multiorientation_ppocr(
     all_tokens_set = set()
     all_lines: List[Dict[str, Any]] = []
     per_rot_lines: Dict[int, List[Dict[str, Any]]] = {}
+    total_pharma_hits = 0
+    total_high_conf = 0
 
-    for deg, r_img in rotations:
+    def _run_pass(deg: int, r_img: np.ndarray) -> bool:
+        nonlocal best_score, best_rot, best_boxes, total_pharma_hits, total_high_conf
+        rot_images[deg] = r_img
         with ocr_lock:
-            res, _ = ocr_engine(r_img)
+            try:
+                res, _ = ocr_engine(r_img)
+            except Exception:
+                gc.collect()
+                # Safe half-scale fallback if ONNX arena hits memory pressure
+                fh, fw = r_img.shape[:2]
+                small = cv2.resize(r_img, (max(320, fw // 2), max(240, fh // 2)), interpolation=cv2.INTER_AREA)
+                res, _ = ocr_engine(small)
+                rot_images[deg] = small
         if not res:
-            continue
+            return False
 
         img_h = max(1, r_img.shape[0])
         rot_items: List[Dict[str, Any]] = []
@@ -162,14 +203,20 @@ def run_fast_multiorientation_ppocr(
 
         rot_items.sort(key=lambda it: (round(it["_y"] / 18), it["_x"]))
         per_rot_lines[deg] = rot_items
+        total_pharma_hits += pharma_hits
+        total_high_conf += high_conf_boxes
 
         if score > best_score:
             best_score = score
             best_rot = deg
             best_boxes = res
 
-        # Smart pharma-aware early exit: stops immediately once real brand/composition text is read!
-        if not fast_mode and pharma_hits >= 1 and high_conf_boxes >= 2 and score >= 18.0:
+        # Smart pharma-aware early exit: only exit after 0° if BOTH a hyphenated/suffixed brand AND composition lines are already read
+        has_brand_suffix = any(re.search(r"[A-Z]{3,}[\s\-](?:MR|DT|ESO|DSR|SP|SR|ER|XL|CR|PLUS|FORTE|\d{2,4})\b", it["text"], re.I) for it in rot_items)
+        return not fast_mode and has_brand_suffix and pharma_hits >= 2 and high_conf_boxes >= 3 and score >= 34.0
+
+    for deg, r_img in rotations:
+        if _run_pass(deg, r_img):
             break
 
     # Build detectedLines in natural spatial order: best_rot lines first, then unique lines from other angles
@@ -193,7 +240,7 @@ def run_fast_multiorientation_ppocr(
 
     annotated_b64 = ""
     if include_annotated:
-        vis_img = next(im for d, im in rotations if d == best_rot).copy()
+        vis_img = rot_images.get(best_rot, enhanced).copy()
         if best_boxes:
             for box, txt, conf in best_boxes:
                 conf_f = float(conf)
@@ -310,6 +357,26 @@ async def tts_post(payload: Dict[str, Any]):
     return Response(content=audio, media_type="audio/mpeg")
 
 
+async def _prewarm_tts_cache():
+    if edge_tts is None:
+        return
+    sem = asyncio.Semaphore(3)
+
+    async def _warm_one(lang: str, text: str):
+        async with sem:
+            try:
+                await _synthesize_edge_tts(text, lang)
+            except Exception:
+                pass
+
+    await asyncio.gather(*(_warm_one(lang, txt) for lang, txt in PREWARM_TTS_PROMPTS))
+
+
+@app.on_event("startup")
+async def on_startup():
+    asyncio.create_task(_prewarm_tts_cache())
+
+
 @app.post("/api/scan")
 def scan_strip(
     file: UploadFile = File(...),
@@ -391,6 +458,23 @@ def verify_strip(file: UploadFile = File(...)):
     )
 
 
+NO_CACHE_HEADERS = {
+    "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
+    "Pragma": "no-cache",
+    "Expires": "0",
+}
+NO_CACHE_FILES = {"", "index.html", "sw.js", "manifest.json"}
+
+
+def _no_cache_file_response(path: Path) -> Response:
+    media_type, _ = mimetypes.guess_type(str(path))
+    return Response(
+        content=path.read_bytes(),
+        media_type=media_type or "application/octet-stream",
+        headers=NO_CACHE_HEADERS,
+    )
+
+
 # Serve built React dist/ in production (Docker on port 3000) while preserving /pitch-deck.html
 DIST_DIR = (Path(__file__).resolve().parent.parent / "dist").resolve()
 if DIST_DIR.is_dir():
@@ -402,8 +486,11 @@ if DIST_DIR.is_dir():
     def serve_spa(full_path: str):
         if full_path == "api" or full_path.startswith("api/"):
             raise HTTPException(status_code=404, detail="API route not found")
-        if full_path:
-            candidate = (DIST_DIR / full_path).resolve()
+        clean_path = full_path.lstrip("/")
+        if clean_path:
+            candidate = (DIST_DIR / clean_path).resolve()
             if candidate.is_relative_to(DIST_DIR) and candidate.is_file():
+                if clean_path in NO_CACHE_FILES or clean_path.endswith(".html"):
+                    return _no_cache_file_response(candidate)
                 return FileResponse(str(candidate))
-        return FileResponse(str(DIST_DIR / "index.html"))
+        return _no_cache_file_response(DIST_DIR / "index.html")

@@ -611,43 +611,16 @@ export default function App() {
     [grabBestFrame, say]
   );
 
-  // Continuous Simultaneous Background Camera Reader (runs PP-OCRv4 in background without blocking UI or mic!)
+  // Live 2ms Camera Focus & Glare Coach (runs purely in-browser so background HTTP requests NEVER lock PP-OCRv4!)
   useEffect(() => {
     if (stage !== 'SCAN_SHOW_STRIP' || activeTab !== 'SETUP' || !cameraReady) return;
-    let cancelled = false;
-    let peeking = false;
-    const timer = setInterval(async () => {
-      if (cancelled || peeking || isScanningRef.current || !videoRef.current) return;
-      peeking = true;
-      try {
-        const q = inspectLiveFrameQuality(videoRef.current);
-        if (cancelled) return;
-        setFocusReady(q.ready);
-        setFocusCoachText(langRef.current === 'hi-IN' ? q.hintHi : q.hintEn);
-
-        if (q.ready) {
-          const peekText = await peekLiveStripText(videoRef.current);
-          if (cancelled || stageRef.current !== 'SCAN_SHOW_STRIP' || isScanningRef.current) return;
-          if (peekText) {
-            livePeekTextRef.current = `${livePeekTextRef.current} ${peekText}`.slice(-900).trim();
-            const quickId = identifyFromLabel(livePeekTextRef.current);
-            const foundLabel = quickId.brandName || quickId.salts[0]?.name;
-            if (foundLabel) {
-              const saltSummary = quickId.salts
-                .map((s) => `${s.name}${s.strength ? ` ${s.strength}` : ''}`)
-                .join(' + ');
-              setLiveOcrPreview(
-                `${foundLabel}${saltSummary && saltSummary !== foundLabel ? ` (${saltSummary})` : ''} — ${quickId.purposeEn}`
-              );
-            }
-          }
-        }
-      } finally {
-        peeking = false;
-      }
-    }, 4000);
+    const timer = setInterval(() => {
+      if (isScanningRef.current || !videoRef.current) return;
+      const q = inspectLiveFrameQuality(videoRef.current);
+      setFocusReady(q.ready);
+      setFocusCoachText(langRef.current === 'hi-IN' ? q.hintHi : q.hintEn);
+    }, 900);
     return () => {
-      cancelled = true;
       clearInterval(timer);
     };
   }, [stage, activeTab, cameraReady]);
@@ -1510,9 +1483,7 @@ export default function App() {
   const handleOrbTap = () => {
     if (voiceState === 'SPEAKING') {
       voiceEngine.interruptAndListen();
-    } else if (liveCaption) {
-      voiceEngine.flushNow();
-    } else {
+    } else if (!voiceEngine.flushNow()) {
       voiceEngine.startListening();
     }
   };

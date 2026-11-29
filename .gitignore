@@ -8,5 +8,6 @@ dist/
 Thumbs.db
 .firebase/
 vision-lab/
+promo-video/
 __pycache__/
 *.pyc

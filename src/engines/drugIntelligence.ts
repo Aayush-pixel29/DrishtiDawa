@@ -311,6 +311,17 @@ export interface DrugIdentification {
 
 const titleCase = (s: string) => s.charAt(0).toUpperCase() + s.slice(1).toLowerCase();
 
+/** Strip single leading Rx/tick OCR noise artifact (e.g. "VTOOTHLAC" -> "TOOTHLAC", "IOOTHLAC" -> "TOOTHLAC"). */
+function cleanBrandBase(rawBase: string): string {
+  const b = rawBase.toUpperCase();
+  if (/^[VI]TOOTHLAC$/.test(b)) return 'TOOTHLAC';
+  if (/^IOOTHLAC$/.test(b)) return 'TOOTHLAC';
+  if (b.length >= 8 && /^[VX][^AEIOU][A-Z]{6,}$/.test(b)) {
+    return b.slice(1);
+  }
+  return b;
+}
+
 /** Fix typical OCR letter/digit confusions inside a token. */
 function repairToken(tok: string): string {
   // Never corrupt attached dosages like 5MG, 10MG, 50MG, 80MG, 100MCG into SMG/IOMG/BOMG
@@ -349,12 +360,12 @@ function recoverCrinkledFoilAndSuffixSalts(rawOcrAndHint: string): IdentifiedSal
     });
   }
 
-  // 2. Crinkled-foil partial stem: "[Ketorolac T]romethamine Dispersib(le)" or "TOOTHLAC" / "10OTHLAC"
+  // 2. Crinkled-foil partial stem: "[Ketorolac T]romethamine Dispersib(le)" or "TOOTHLAC" / "10OTHLAC" / "IOOTHLAC"
   if (
-    /\b(TROMETHAMINE|ROMETHAMINE|MINE\s+DISPERSIB|TOOTHLAC|10OTHLAC|KETOROL)\b/.test(upper)
+    /\b(TROMETHAMINE|ROMETHAMINE|MINE\s+DISPERSIB|[VI]?TOOTHLAC|10OTHLAC|IOOTHLAC|KETOROL)\b/.test(upper)
   ) {
     recovered.push({
-      name: 'Ketorolac Tromethamine',
+      name: 'Ketorolac',
       strength: '10 mg',
       drugClass: 'PAIN',
       fromVocabulary: true,
@@ -521,7 +532,8 @@ function guessBrand(
 
       // 1. Strongest signal: Hyphenated pharma brand like "ZENIX-ESO", "ZERODOL-MR", "DOLO-650"
       if (/^[A-Z]{3,}-(ESO|MR|DT|DSR|SP|SR|ER|XL|CR|OD|AM|H|D|P|PLUS|FORTE|CV|LB|OZ|TZ|\d{2,4})$/.test(t)) {
-        const [b, suf] = t.split('-');
+        const [rawB, suf] = t.split('-');
+        const b = cleanBrandBase(rawB);
         if (!isFuzzyStopword(b) && !saltWords.has(b)) {
           let score = 95;
           if (lineTokens.length <= 2) score += 20;
@@ -535,7 +547,8 @@ function guessBrand(
       // 2. Glued pharma suffix like "TOOTHLACDT" -> "Toothlac-DT"
       const gluedMatch = t.match(/^([A-Z]{5,})(DT|MR|DSR|ESO|SR|XL)$/);
       if (gluedMatch) {
-        const [, b, suf] = gluedMatch;
+        const [, rawB, suf] = gluedMatch;
+        const b = cleanBrandBase(rawB);
         if (!isFuzzyStopword(b) && !saltWords.has(b) && !isFuzzyStopword(t)) {
           let score = 85;
           if (lineTokens.length <= 2) score += 20;
@@ -546,7 +559,7 @@ function guessBrand(
         }
       }
 
-      const base = t.split('-')[0];
+      const base = cleanBrandBase(t.split('-')[0]);
       if (isFuzzyStopword(base) || isFuzzyStopword(t) || saltWords.has(base) || base.length < 4) continue;
       if (/\d/.test(base)) continue;
       const vowels = (base.match(/[AEIOU]/g) || []).length;

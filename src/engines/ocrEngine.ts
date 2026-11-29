@@ -89,7 +89,7 @@ async function callPpOcrApi(
   fd.append('file', blob, 'strip.jpg');
   const ctrl = new AbortController();
   if (fast) activePeekAbort = ctrl;
-  const timeoutMs = fast ? 3500 : 12000;
+  const timeoutMs = fast ? 5000 : 20000;
   const t = setTimeout(() => ctrl.abort(), timeoutMs);
   const wantAnnotate = !fast;
   try {
@@ -274,8 +274,8 @@ export function inspectLiveFrameQuality(video: HTMLVideoElement): {
     sharpness: s,
     brightness: b,
     ready: true,
-    hintEn: 'Clear ✓ Scanning 0° + 90° + 270° print…',
-    hintHi: 'साफ़ है ✓ सीधा या खड़ा पत्ता पढ़ रही हूँ…',
+    hintEn: 'Sharp & Clear ✓ Tap Scan Now or say “Scan Now”',
+    hintHi: 'साफ़ है ✓ “स्कैन करो” बोलें या Scan Now दबाएं',
   };
 }
 
@@ -529,38 +529,15 @@ let peekRotationIdx = 0;
 const PEEK_ROTATIONS: Array<0 | 90 | 270> = [0, 90, 270];
 
 /**
- * Fast background peek that cycles through 0°, 90°, and 270° orientations every tick
- * so vertical AND horizontal strip print are read live while the user speaks!
+ * No-op background peek: background HTTP calls to /api/scan?fast=true contended for Python's ocr_lock
+ * inside C++ ONNX Runtime (which browser AbortController cannot interrupt). Keeping live frame inspection
+ * 100% local in-browser ensures tapping "Scan Now" always hits an uncontended PP-OCRv4 engine immediately!
  */
-export async function peekLiveStripText(video: HTMLVideoElement): Promise<string> {
-  if (ocrBusy || !video || video.readyState < 2 || !video.videoWidth) return '';
-  ocrBusy = true;
-  try {
-    const tmp = document.createElement('canvas');
-    tmp.width = video.videoWidth;
-    tmp.height = video.videoHeight;
-    tmp.getContext('2d')?.drawImage(video, 0, 0);
-
-    // Primary: Zero-lag PP-OCRv4 ONNX backend
-    if (await checkPpOcrBackend()) {
-      const pp = await callPpOcrApi(tmp, true);
-      if (pp) return pp.text.replace(/[^\S\n]+/g, ' ').trim();
-    }
-
-    // Fallback: Browser Tesseract.js (for static-only hosting)
-    const worker = await warmUpOcr();
-    if (!worker) return '';
-    const rot = PEEK_ROTATIONS[peekRotationIdx % PEEK_ROTATIONS.length];
-    peekRotationIdx++;
-    const rotated = rotateCanvas(tmp, rot);
-    const pre = preprocessCleanGrayscale(rotated);
-    const res = await recognizeWithTimeout(worker, pre, 3000);
-    return (res?.data?.text || '').replace(/[^\S\n]+/g, ' ').trim();
-  } catch {
-    return '';
-  } finally {
-    ocrBusy = false;
-  }
+export async function peekLiveStripText(_video: HTMLVideoElement): Promise<string> {
+  void _video;
+  void peekRotationIdx;
+  void PEEK_ROTATIONS;
+  return '';
 }
 
 /**
