@@ -4,5 +4,7 @@ dist
 .env
 *.log
 .firebase
+vision-lab
+promo-video
 .env.*
 !.env.example
