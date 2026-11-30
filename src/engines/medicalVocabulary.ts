@@ -47,7 +47,7 @@ export const CONDITION_TERMS: ConditionTerm[] = [
   { canonical: 'Diabetes', canonicalHi: 'शुगर (डायबिटीज़)', patterns: [/diabet/i, /\bsugar\b/i, /शुगर|डायबिटीज|मधुमेह/], soundsLike: ['diabetes', 'diabetic'] },
   { canonical: 'Heart disease', canonicalHi: 'दिल की बीमारी', patterns: [/heart\s*(disease|problem|patient)/i, /cardiac/i, /दिल की बीमारी/], soundsLike: ['cardiac'] },
   { canonical: 'Arthritis / joint pain', canonicalHi: 'जोड़ों का दर्द', patterns: [/arthritis/i, /joint\s*pain/i, /knee\s*pain/i, /जोड़ों|घुटने/], soundsLike: ['arthritis'] },
-  { canonical: 'Back pain', canonicalHi: 'कमर दर्द', patterns: [/back\s*pain/i, /kamar\s*dard/i, /कमर दर्द/], soundsLike: [] },
+  { canonical: 'Back pain', canonicalHi: 'कमर दर्द', patterns: [/back\s*pain/i, /backache/i, /kamar\s*dard/i, /peeth\s*dard/i, /कमर\s*दर्द|पीठ\s*दर्द/], soundsLike: [] },
   { canonical: 'Asthma', canonicalHi: 'अस्थमा', patterns: [/asthma/i, /अस्थमा|दमा/], soundsLike: ['asthma'] },
   { canonical: 'Thyroid', canonicalHi: 'थायरॉइड', patterns: [/thyroid/i, /थायरॉइड/], soundsLike: ['thyroid'] },
   { canonical: "Parkinson's", canonicalHi: 'पार्किंसन', patterns: [/parkinson/i, /पार्किंसन/], soundsLike: ['parkinson', 'parkinsons'] },

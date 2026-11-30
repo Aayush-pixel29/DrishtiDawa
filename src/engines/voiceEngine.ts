@@ -30,13 +30,13 @@ export class VoiceEngine {
   private onStatusCallback: StatusCallback | null = null;
   private isSupported = false;
 
-  // Responsive utterance buffer (zero-lag 250ms fast-final grace & 850ms silence flush)
+  // Balanced utterance buffer (650ms final-grace + 1200ms/1300ms patience so natural pauses never rush ahead)
   private committedBuffer = '';
   private interimBuffer = '';
   private committedResultIndices = new Set<number>();
   private lastConfidence = 0.91;
   private silenceTimer: ReturnType<typeof setTimeout> | null = null;
-  private patienceMs = IS_IOS ? 800 : 850;
+  private patienceMs = IS_IOS ? 1200 : 1300;
   private lastStartAt = 0;
   private fastFailStreak = 0;
   private ignoreUntilMs = 0; // 300ms post-TTS echo guard so AI never hears its own tail voice!
@@ -62,8 +62,8 @@ export class VoiceEngine {
 
   public setPatienceMs(ms: number) {
     this.patienceMs = IS_IOS
-      ? Math.max(650, Math.min(1350, ms))
-      : Math.max(650, Math.min(1450, ms));
+      ? Math.max(850, Math.min(2200, ms))
+      : Math.max(850, Math.min(2400, ms));
   }
 
   private clearSilenceTimer() {
@@ -198,8 +198,8 @@ export class VoiceEngine {
           isFinal: false,
           language: this.language,
         });
-        // Instant final-grace flush: once browser marks utterance final with no trailing interim words, commit in 250ms!
-        const flushDelay = sawNewFinal && !newInterim ? Math.min(250, this.patienceMs) : this.patienceMs;
+        // Balanced final-grace flush: commit in 650ms so natural mid-sentence pauses are never cut off!
+        const flushDelay = sawNewFinal && !newInterim ? Math.min(650, this.patienceMs) : this.patienceMs;
         this.scheduleFlush(flushDelay);
       }
     };
@@ -609,19 +609,27 @@ export class VoiceEngine {
             }, 4000);
           }
 
-          const startedAt = Date.now();
-          const maxWaitMs = Math.max(12000, spokenText.length * 140);
-          const fallbackMs = Math.max(2500, Math.min(10000, spokenText.length * 75));
-          const watchdog = () => {
-            if (resolved || token !== this.speechToken) return;
-            const stuck = Date.now() - startedAt > maxWaitMs;
-            if (!stuck && window.speechSynthesis.speaking) {
-              setTimeout(watchdog, 1200);
-              return;
-            }
-            finish();
-          };
-          setTimeout(watchdog, fallbackMs);
+          // On iOS Safari, window.speechSynthesis.speaking frequently reports false even while speaking aloud —
+          // NEVER kill speech early at 2.5s! Wait for utterance.onend with a generous ceiling instead.
+          const maxWaitMs = Math.max(12000, spokenText.length * 115);
+          if (IS_IOS) {
+            setTimeout(() => {
+              if (!resolved && token === this.speechToken) finish();
+            }, maxWaitMs);
+          } else {
+            const startedAt = Date.now();
+            const fallbackMs = Math.max(4000, spokenText.length * 80);
+            const watchdog = () => {
+              if (resolved || token !== this.speechToken) return;
+              const stuck = Date.now() - startedAt > maxWaitMs;
+              if (!stuck && window.speechSynthesis.speaking) {
+                setTimeout(watchdog, 1200);
+                return;
+              }
+              finish();
+            };
+            setTimeout(watchdog, fallbackMs);
+          }
         };
         try {
           if (window.speechSynthesis.speaking || window.speechSynthesis.pending) {

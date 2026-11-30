@@ -7,7 +7,6 @@ import {
   AlertTriangle,
   Camera,
   MessageSquare,
-  Mail,
   ExternalLink,
   RotateCcw,
   Clock,
@@ -82,6 +81,21 @@ import {
   deleteCareSessionFromDb,
   dispatchLiveMobilePush,
 } from './engines/careDatabase';
+
+function parseTimeMinutes(timeStr: string): number {
+  const m = String(timeStr || '').match(/(\d{1,2})(?::(\d{2}))?\s*(am|pm)?/i);
+  if (!m) return 12 * 60;
+  let hh = parseInt(m[1], 10);
+  const mm = m[2] ? parseInt(m[2], 10) : 0;
+  const ap = (m[3] || '').toLowerCase();
+  if (ap === 'pm' && hh < 12) hh += 12;
+  if (ap === 'am' && hh === 12) hh = 0;
+  return hh * 60 + mm;
+}
+
+function sortMedsByTime(meds: PrescriptionItem[]): PrescriptionItem[] {
+  return [...meds].sort((a, b) => parseTimeMinutes(a.scheduledTime) - parseTimeMinutes(b.scheduledTime));
+}
 
 type AppStage =
   | 'WELCOME'
@@ -178,7 +192,6 @@ export default function App() {
   const [detectedOcrLines, setDetectedOcrLines] = useState<Array<{ text: string; confidence: number }>>([]);
   const [isScanning, setIsScanning] = useState<boolean>(false);
   const [lastConfidence, setLastConfidence] = useState<number>(0.94);
-  const [simNoisy, setSimNoisy] = useState<boolean>(false);
   const [sampleDataUrl, setSampleDataUrl] = useState<string>('');
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -196,7 +209,6 @@ export default function App() {
   const pendingConfirmRef = useRef<{ medId: string } | null>(null);
   const isScanningRef = useRef<boolean>(false);
   const livePeekTextRef = useRef<string>('');
-  const simNoisyRef = useRef<boolean>(false);
 
   useEffect(() => {
     void warmUpOcr().catch(() => { });
@@ -841,7 +853,7 @@ export default function App() {
   const triggerScheduledReminder = useCallback(
     async (medId?: string) => {
       const p = profileRef.current;
-      const meds = prescriptionsRef.current;
+      const meds = sortMedsByTime(prescriptionsRef.current);
       const med =
         (medId ? meds.find((m) => m.id === medId) : undefined) ||
         meds.find((m) => m.status === 'PENDING') ||
@@ -928,7 +940,7 @@ export default function App() {
           return;
         }
         setStage('SETUP_CONDITION');
-        voiceEngine.setPatienceMs(950);
+        voiceEngine.setPatienceMs(1350);
         await say(
           nurseSay(detectedLang, 'ASK_CONDITION', {
             caregiverName: parsed.caregiverName,
@@ -968,7 +980,7 @@ export default function App() {
           return;
         }
         setStage('SETUP_CONTACT');
-        voiceEngine.setPatienceMs(1250);
+        voiceEngine.setPatienceMs(2000);
         await say(
           nurseSay(detectedLang, 'ASK_CONTACT', {
             caregiverName: p.caregiverName,
@@ -999,7 +1011,7 @@ export default function App() {
           return;
         }
 
-        voiceEngine.setPatienceMs(850);
+        voiceEngine.setPatienceMs(1150);
         setProfile((prev) => ({
           ...prev,
           caregiverPhone: validNewPhone,
@@ -1304,8 +1316,8 @@ export default function App() {
           const cg = p.caregiverName || 'your family';
           await say(
             detectedLang === 'hi-IN'
-              ? `${marked ? `मैंने ${med.name} दर्ज कर ली है, और` : 'मुझे साफ़ सुनाई नहीं दिया कि आपने गोली ली या नहीं, इसलिए मैंने दर्ज नहीं की। मैंने'} ${cg} को आपकी तकलीफ़ के बारे में तुरंत अलर्ट भेज दिया है। कृपया बैठकर आराम कीजिए।`
-              : `${marked ? `I have marked ${med.name} as taken and` : 'I could not hear clearly whether you took your tablet, so I have not marked it. I have'} sent an urgent alert to ${cg} about your ${parsed.matchedSymptom || 'discomfort'}. Please sit down and rest.`,
+              ? `अलर्ट! अलर्ट! ${marked ? `मैंने ${med.name} दर्ज कर ली है, लेकिन` : 'मैंने दवा दर्ज नहीं की है और'} मैंने तुरंत ${cg} को व्हाट्सएप अलर्ट भेज दिया है कि आपको ${parsed.matchedSymptom || 'तकलीफ़'} हो रही है। कृपया बैठकर आराम कीजिए।`
+              : `Alert! Alert! ${marked ? `I have logged ${med.name}, and I` : 'I'} am sending an urgent alert to ${cg} right now because you feel ${parsed.matchedSymptom || 'discomfort'}. Please sit down and rest.`,
             detectedLang
           );
           dispatchCaregiverAlert(
@@ -1323,8 +1335,8 @@ export default function App() {
           const cg = p.caregiverName || 'your family';
           await say(
             detectedLang === 'hi-IN'
-              ? `कृपया आराम से बैठ जाइए। मैं अभी ${cg} को व्हाट्सएप और ईमेल पर अलर्ट भेज रही हूँ।`
-              : `Please sit down and rest. I am alerting ${cg} right now about your ${parsed.matchedSymptom || 'discomfort'}.`,
+              ? `अलर्ट! अलर्ट! कृपया आराम से बैठ जाइए। मैं अभी ${cg} को व्हाट्सएप अलर्ट भेज रही हूँ।`
+              : `Alert! Alert! Please sit down and rest. I am sending an urgent alert to ${cg} right now about your ${parsed.matchedSymptom || 'discomfort'}.`,
             detectedLang
           );
           dispatchCaregiverAlert(
@@ -1372,23 +1384,24 @@ export default function App() {
           }
           pendingConfirmRef.current = null;
           const med = parsed.matchedPrescription || currentTarget;
-          setPrescriptions((prev) =>
-            prev.map((m) =>
-              m.id === med.id
-                ? {
+          const updatedMeds = prescriptionsRef.current.map((m) =>
+            m.id === med.id
+              ? {
                   ...m,
-                  status: 'TAKEN',
+                  status: 'TAKEN' as const,
                   daysCompleted: Math.min(m.courseDays || 7, (m.daysCompleted || 0) + 1),
                 }
-                : m
-            )
+              : m
           );
+          setPrescriptions(updatedMeds);
+          const nextDue = sortMedsByTime(updatedMeds).find((m) => m.status === 'PENDING');
+          if (nextDue) setActiveMedId(nextDue.id);
           setStatusBannerTone('SUCCESS');
           const cg = p.caregiverName || 'your family';
           await say(
             detectedLang === 'hi-IN'
-              ? `बहुत बढ़िया! ${med.name} दर्ज हो गई है और ${cg} को सूचना भेज दी गई है।`
-              : `Great! I have marked ${med.name} as taken and notified ${cg}.`,
+              ? `बहुत बढ़िया! ${med.name} (${med.scheduledTime}) दर्ज हो गई है और ${cg} को सूचना भेज दी गई है।${nextDue ? ` अगली दवा ${nextDue.scheduledTime} पर ${nextDue.name} है।` : ''}`
+              : `Great! I have marked ${med.name} (${med.scheduledTime}) as taken and alerted ${cg}.${nextDue ? ` Your next dose is ${nextDue.name} at ${nextDue.scheduledTime}.` : ''}`,
             detectedLang
           );
           dispatchCaregiverAlert(
@@ -1449,7 +1462,7 @@ export default function App() {
     voiceEngine.onResult((p: VoiceRecognitionEventPayload) => {
       setLiveCaption(p.transcript);
       if (p.isFinal) {
-        void processUserUtterance(p.transcript, simNoisyRef.current ? 0.52 : p.confidence);
+        void processUserUtterance(p.transcript, p.confidence);
       }
     });
     voiceEngine.onStatusChange((st) => {
@@ -1507,7 +1520,7 @@ export default function App() {
   const handleStartFreshSetup = async () => {
     voiceEngine.unlockAudio();
     void bedsidePresence.requestMotionPermission();
-    voiceEngine.setPatienceMs(850);
+    voiceEngine.setPatienceMs(1350);
     voiceEngine.stopListening();
     window.speechSynthesis?.cancel();
     localStorage.removeItem(STORAGE_PROFILE);
@@ -2271,34 +2284,6 @@ export default function App() {
                 </div>
               </div>
 
-              {prescriptions.length > 1 && (
-                <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
-                  {prescriptions.map((m) => {
-                    const isActive = (activeMed?.id || '') === m.id;
-                    return (
-                      <button
-                        key={m.id}
-                        type="button"
-                        onClick={() => {
-                          setActiveMedId(m.id);
-                          setAnnotatedPreview('');
-                          setDetectedOcrLines([]);
-                          setStatusBannerTone('DEFAULT');
-                        }}
-                        className={`shrink-0 px-2.5 py-1 rounded-full text-[10px] font-black border transition ${
-                          isActive
-                            ? 'bg-amber-400 text-slate-950 border-amber-300'
-                            : 'bg-slate-950 text-slate-300 border-slate-700 hover:border-amber-400/50'
-                        }`}
-                      >
-                        {m.elderNickname ? `${m.elderNickname} • ` : ''}
-                        {m.name} ({m.scheduledTime})
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-
               <div className="relative shrink-0 rounded-3xl overflow-hidden bg-slate-950 border-2 border-slate-700 aspect-[16/10]">
                 <video
                   ref={bindVideoElement}
@@ -2416,42 +2401,18 @@ export default function App() {
                 </div>
               </div>
 
-              {/* Thumb-Friendly Primary Elder Actions + Flip Camera + +10m Snooze */}
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    voiceEngine.unlockAudio();
-                    void verifyMedicineInCamera(false);
-                  }}
-                  className="py-2.5 rounded-2xl bg-emerald-400 hover:bg-emerald-300 text-slate-950 font-black text-xs flex items-center justify-center gap-1.5 shadow"
-                >
-                  <ScanLine className="w-4 h-4" />
-                  <span>{isScanning ? 'Reading Strip…' : 'Check Strip'}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    voiceEngine.unlockAudio();
-                    if (activeMed) {
-                      snoozeMedicineReminder(activeMed.id, 10);
-                      setAiMessage(`Snoozed ${activeMed.name} for 10 minutes.`);
-                      void say(
-                        nurseLang === 'hi-IN'
-                          ? `ठीक है, ${activeMed.name} के लिए 10 मिनट बाद फिर याद दिलाऊँगी।`
-                          : nurseLang === 'mr-IN'
-                          ? `ठीक आहे, ${activeMed.name} साठी १० मिनिटांनी पुन्हा आठवण करून देईन.`
-                          : `Okay, I will remind you about ${activeMed.name} again in 10 minutes.`,
-                        nurseLang
-                      );
-                    }
-                  }}
-                  className="py-2.5 rounded-2xl bg-slate-800 hover:bg-slate-700 text-amber-300 border border-amber-400/40 font-black text-xs flex items-center justify-center gap-1.5"
-                >
-                  <Clock className="w-4 h-4" />
-                  <span>Snooze +10m</span>
-                </button>
-              </div>
+              {/* Thumb-Friendly Primary Check Strip Button + Flip Camera */}
+              <button
+                type="button"
+                onClick={() => {
+                  voiceEngine.unlockAudio();
+                  void verifyMedicineInCamera(false);
+                }}
+                className="w-full py-2.5 rounded-2xl bg-emerald-400 hover:bg-emerald-300 text-slate-950 font-black text-xs flex items-center justify-center gap-1.5 shadow"
+              >
+                <ScanLine className="w-4 h-4" />
+                <span>{isScanning ? 'Reading Strip…' : 'Check Strip'}</span>
+              </button>
 
               <div className="flex items-center justify-between gap-2 text-[10px] font-black">
                 <button
@@ -2485,26 +2446,13 @@ export default function App() {
                     type="button"
                     onClick={() => {
                       voiceEngine.unlockAudio();
-                      const ms = prescriptionsRef.current;
+                      const ms = sortMedsByTime(prescriptionsRef.current);
                       const m = ms.find((x) => x.status === 'PENDING') || ms[0];
                       void triggerScheduledReminder(m?.id);
                     }}
                     className="px-2.5 py-1 rounded-full bg-amber-400 text-slate-950"
                   >
                     ▶ Simulate wake-up
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      simNoisyRef.current = !simNoisyRef.current;
-                      setSimNoisy(simNoisyRef.current);
-                    }}
-                    className={`px-2.5 py-1 rounded-full border ${simNoisy
-                      ? 'bg-red-600 text-white border-amber-300'
-                      : 'bg-slate-950 text-amber-300 border-amber-400/40'
-                      }`}
-                  >
-                    {simNoisy ? 'Noisy room: ON (52%)' : 'Noisy room: OFF'}
                   </button>
                 </div>
               )}
@@ -2523,23 +2471,18 @@ export default function App() {
                     </span>
                     <span className="text-[10px] opacity-80 shrink-0">{alerts[0].timestamp}</span>
                   </div>
-                  <div className="flex items-center gap-2 pt-0.5">
+                  <div className="flex items-center justify-between gap-2 pt-0.5">
+                    <span className="text-[10px] text-emerald-300 font-semibold">
+                      Live Push Dispatched • {profile.caregiverPhone || 'Caregiver'}
+                    </span>
                     {alerts[0].whatsappDeepLink && (
                       <a
                         href={alerts[0].whatsappDeepLink}
                         target="_blank"
                         rel="noreferrer"
-                        className="px-2 py-0.5 rounded bg-emerald-400 text-slate-950 font-black text-[10px] flex items-center gap-1"
+                        className="px-2.5 py-0.5 rounded bg-emerald-400 text-slate-950 font-black text-[10px] flex items-center gap-1 shrink-0"
                       >
-                        <ExternalLink className="w-3 h-3" /> WhatsApp
-                      </a>
-                    )}
-                    {alerts[0].emailFallbackLink && (
-                      <a
-                        href={alerts[0].emailFallbackLink}
-                        className="px-2 py-0.5 rounded bg-slate-900 text-amber-300 border border-amber-400/40 font-bold text-[10px] flex items-center gap-1"
-                      >
-                        <Mail className="w-3 h-3" /> Email
+                        <ExternalLink className="w-3 h-3" /> Send WhatsApp
                       </a>
                     )}
                   </div>

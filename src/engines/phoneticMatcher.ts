@@ -37,6 +37,26 @@ export const SYMPTOM_KEYWORDS: string[] = [
   'headache',
   'sir dard',
   'takleef',
+  'discomfort',
+  'unwell',
+  'not feeling well',
+  'not well',
+  'feeling bad',
+  'sick',
+  'tabiyat kharab',
+  'accha nahi',
+  'acha nahi',
+  'achha nahi',
+  'achha nahin',
+  'achchha nahi',
+  'achchha nahin',
+  'thik nahi',
+  'theek nahi',
+  'thik nahin',
+  'theek nahin',
+  'bechaini',
+  'sweating',
+  'pasina',
   'chest',
   'seene',
   'seena',
@@ -50,6 +70,9 @@ export const SYMPTOM_KEYWORDS: string[] = [
   'चक्कर',
   'घबराहट',
   'दर्द',
+  'अच्छा नहीं',
+  'ठीक नहीं',
+  'तबीयत खराब',
 ];
 
 const YES_KEYWORDS = [
@@ -243,7 +266,7 @@ function bestFuzzyMatchAgainstList(
   let bestScore = 0;
 
   for (const rawCand of candidates) {
-    const cand = rawCand.toLowerCase().trim();
+    const cand = normalizeIndicForParsing(rawCand).toLowerCase().replace(/\s+/g, ' ').trim();
     if (!cand) continue;
 
     // Never confuse "1 week" / "2 weeks" duration with "weak" symptom!
@@ -344,6 +367,23 @@ function takenClaimIsBlocked(utterance: string, matchedKeyword: string): { block
   return { blocked: asQuestion || negated, negated };
 }
 
+const INHERENT_DISTRESS_PHRASES = new Set([
+  'not feeling well',
+  'not well',
+  'accha nahi',
+  'acha nahi',
+  'achha nahi',
+  'achha nahin',
+  'achchha nahi',
+  'achchha nahin',
+  'thik nahi',
+  'theek nahi',
+  'thik nahin',
+  'theek nahin',
+  'अच्छा नहीं',
+  'ठीक नहीं',
+]);
+
 /** A symptom word only counts if it is a real token (short words) and is not negated ("chakkar nahi", "no pain"). */
 function symptomIsGenuine(utterance: string, matchedKeyword: string): boolean {
   const tokens = tokenize(utterance);
@@ -351,6 +391,7 @@ function symptomIsGenuine(utterance: string, matchedKeyword: string): boolean {
   const exact = tokens.map((t, i) => (t === kw ? i : -1)).filter((i) => i >= 0);
   const starts = kw.length <= 5 ? exact : phraseStartIndexes(tokens, kw, 0.8);
   if (!starts.length) return false;
+  if (INHERENT_DISTRESS_PHRASES.has(kw)) return true;
   const len = kw.split(/\s+/).length;
   return starts.some((i) => {
     const before = tokens.slice(Math.max(0, i - 2), i);
