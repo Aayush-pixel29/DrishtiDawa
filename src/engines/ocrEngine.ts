@@ -197,6 +197,23 @@ async function getWebPpOcrService(): Promise<PaddleOcrService | null> {
   return webPpOcrPromise;
 }
 
+async function getTesseractWorker(): Promise<Worker> {
+  if (!workerPromise) {
+    workerPromise = (async () => {
+      const worker = await createWorker('eng');
+      await worker.setParameters({
+        tessedit_pageseg_mode: PSM.SPARSE_TEXT,
+        preserve_interword_spaces: '1',
+      });
+      return worker;
+    })().catch((err) => {
+      workerPromise = null;
+      throw err;
+    });
+  }
+  return workerPromise;
+}
+
 export function warmUpOcr(): Promise<Worker | null> {
   return checkPpOcrBackend().then(async (hasPpOcr) => {
     // Skip browser warmup when local Python PP-OCRv4 backend is active
@@ -205,20 +222,7 @@ export function warmUpOcr(): Promise<Worker | null> {
     const webSvc = await getWebPpOcrService();
     if (webSvc) return null;
 
-    if (!workerPromise) {
-      workerPromise = (async () => {
-        const worker = await createWorker('eng');
-        await worker.setParameters({
-          tessedit_pageseg_mode: PSM.SPARSE_TEXT,
-          preserve_interword_spaces: '1',
-        });
-        return worker;
-      })().catch((err) => {
-        workerPromise = null;
-        throw err;
-      });
-    }
-    return workerPromise;
+    return getTesseractWorker();
   });
 }
 
@@ -553,8 +557,9 @@ async function runInBrowserPpOcr360(src: HTMLCanvasElement): Promise<{
     if (done) break;
   }
 
-  // If strip was held completely upside-down (180°) and 0°/90°/270° didn't catch a pharma signal, run 180° too!
-  if (totalPharmaHits === 0) {
+  // If strip was held upside-down (180°) and 0°/90°/270° missed the brand or pharma lines, run 180° too!
+  const anyBrand = Object.values(perRotLines).some((arr) => arr.some((it) => BRAND_SUFFIX_RE.test(it.text)));
+  if (totalPharmaHits === 0 || (!anyBrand && bestScore < 20)) {
     await runAngle(180);
   }
 
@@ -889,10 +894,10 @@ export async function readLabel(src: HTMLCanvasElement, brightness = 128): Promi
       return webPp;
     }
 
-    // Tier 3: Emergency Browser Tesseract.js Fallback
+    // Tier 3: Emergency Browser Tesseract.js Fallback (works even if Tier-2 WASM returns 0 lines)
     let worker: Worker | null = null;
     try {
-      worker = await warmUpOcr();
+      worker = await getTesseractWorker();
     } catch {
       return { text: '', trustedWords: [], confidence: 0, passes: 0 };
     }

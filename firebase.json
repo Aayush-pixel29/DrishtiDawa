@@ -24,13 +24,21 @@
         "headers": [
           { "key": "Cache-Control", "value": "no-store, no-cache, must-revalidate, max-age=0" }
         ]
+      },
+      {
+        "source": "/models/**",
+        "headers": [
+          { "key": "Cache-Control", "value": "public, max-age=31536000, immutable" }
+        ]
+      },
+      {
+        "source": "/assets/**",
+        "headers": [
+          { "key": "Cache-Control", "value": "public, max-age=31536000, immutable" }
+        ]
       }
     ],
     "rewrites": [
-      {
-        "source": "/pitch-deck.html",
-        "destination": "/pitch-deck.html"
-      },
       {
         "source": "**",
         "destination": "/index.html"

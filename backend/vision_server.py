@@ -119,9 +119,13 @@ def run_fast_multiorientation_ppocr(
     t0 = time.perf_counter()
     h, w = img.shape[:2]
     max_dim = 640 if fast_mode else 920
-    if max(h, w) > max_dim:
-        scale = max_dim / max(h, w)
+    max_side = max(h, w)
+    if max_side > max_dim:
+        scale = max_dim / max_side
         img = cv2.resize(img, (int(w * scale), int(h * scale)), interpolation=cv2.INTER_AREA)
+    elif not fast_mode and max_side < 840:
+        scale = min(1.5, max_dim / max_side)
+        img = cv2.resize(img, (int(w * scale), int(h * scale)), interpolation=cv2.INTER_CUBIC)
 
     # Mild CLAHE on L-channel to flatten metallic foil glare without losing color contrast
     lab = cv2.cvtColor(img, cv2.COLOR_BGR2LAB)
@@ -219,10 +223,14 @@ def run_fast_multiorientation_ppocr(
         if _run_pass(deg, r_img):
             break
 
+    # Upside-down 180° fallback if 0°/90°/270° did not yield clear pharmaceutical evidence
+    if not fast_mode and total_pharma_hits == 0:
+        _run_pass(180, cv2.rotate(enhanced, cv2.ROTATE_180))
+
     # Build detectedLines in natural spatial order: best_rot lines first, then unique lines from other angles
     seen_keys = set()
     detected_items: List[Dict[str, Any]] = []
-    ordered_rots = [best_rot] + [d for d in (0, 90, 270) if d != best_rot]
+    ordered_rots = [best_rot] + [d for d in (0, 90, 270, 180) if d != best_rot]
     for deg in ordered_rots:
         for item in per_rot_lines.get(deg, []):
             norm_key = "".join(ch for ch in item["text"].upper() if ch.isalnum())
@@ -475,7 +483,7 @@ def _no_cache_file_response(path: Path) -> Response:
     )
 
 
-# Serve built React dist/ in production (Docker on port 3000) while preserving /pitch-deck.html
+# Serve built React dist/ in production (Docker on port 3000)
 DIST_DIR = (Path(__file__).resolve().parent.parent / "dist").resolve()
 if DIST_DIR.is_dir():
     assets_dir = DIST_DIR / "assets"

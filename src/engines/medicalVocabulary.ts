@@ -153,3 +153,14 @@ export const VOCAB_CONTACT = [
 export const VOCAB_IDENTITY = [
   'grandfather', 'grandmother', 'grandpa', 'grandma', 'father', 'mother', 'my name is', 'i am', 'dada', 'dadi', 'nana', 'nani',
 ];
+
+export const VOCAB_COMPANION_CORE = [
+  'check', 'scan', 'retry', 'which', 'konsi', 'kaunsi', 'goli', 'tablet', 'pill', 'strip',
+  'taken', 'le liya', 'ghetli', 'yes', 'haan', 'no', 'nahi', 'chakkar', 'dizzy', 'pain',
+  'snooze', 'later', 'repeat', 'bolo', 'sunai',
+];
+
+export function companionVocabulary(meds: Array<{ name: string; elderNickname?: string; aliases: string[] }>): string[] {
+  const extra = meds.flatMap((m) => [m.name, m.elderNickname || '', ...m.aliases]);
+  return [...VOCAB_COMPANION_CORE, ...extra].filter(Boolean);
+}

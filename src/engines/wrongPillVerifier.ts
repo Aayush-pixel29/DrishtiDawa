@@ -146,7 +146,12 @@ export async function verifyHeldStripAgainstTarget(
   if (labelComparison === 'UNKNOWN') {
     if (tokMatch.overlap >= 2 && tokMatch.jaccard >= 0.14) {
       labelComparison = 'SAME';
-    } else if (liveTokens.size >= 3 && targetTokens.size >= 3 && tokMatch.overlap === 0) {
+    } else if (
+      (identification.brandName || detectedSalts.length > 0) &&
+      liveTokens.size >= 3 &&
+      targetTokens.size >= 3 &&
+      tokMatch.overlap === 0
+    ) {
       labelComparison = 'DIFFERENT';
     }
   }
@@ -195,10 +200,11 @@ export async function verifyHeldStripAgainstTarget(
   }
 
   if (isWrongMedicine) {
-    const detectedLabel = strengthMismatch
-      ? `${identification.salts[0].name} ${identification.salts[0].strength} (a different strength)`
+    const firstSalt = identification.salts[0];
+    const detectedLabel = strengthMismatch && firstSalt
+      ? `${firstSalt.name}${firstSalt.strength ? ` ${firstSalt.strength}` : ''} (a different strength)`
       : identification.brandName ||
-        identification.salts[0]?.name ||
+        firstSalt?.name ||
         liveVisual.visualSignature.dominantColorLabel;
 
     const otherMed =

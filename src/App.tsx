@@ -44,7 +44,9 @@ import {
   VOCAB_IDENTITY,
   VOCAB_CONDITIONS,
   VOCAB_CONTACT,
+  companionVocabulary,
 } from './engines/medicalVocabulary';
+import { bedsidePresence } from './engines/bedsidePresence';
 import { verifyHeldStripAgainstTarget } from './engines/wrongPillVerifier';
 import { renderSampleTabletopToCanvas } from './engines/visionScanner';
 import { startMedicineScheduler, snoozeMedicineReminder } from './engines/scheduler';
@@ -205,7 +207,9 @@ export default function App() {
     if (stage === 'SETUP_WHO') voiceEngine.setExpectedVocabulary(VOCAB_IDENTITY);
     else if (stage === 'SETUP_CONDITION') voiceEngine.setExpectedVocabulary(VOCAB_CONDITIONS);
     else if (stage === 'SETUP_CONTACT') voiceEngine.setExpectedVocabulary(VOCAB_CONTACT);
-    else voiceEngine.setExpectedVocabulary([]);
+    else if (stage === 'PATIENT_HOME') {
+      voiceEngine.setExpectedVocabulary(companionVocabulary(prescriptionsRef.current));
+    } else voiceEngine.setExpectedVocabulary([]);
 
     // Whenever entering SCAN_SHOW_STRIP (including "Add Another" or "Scan New Pill"),
     // guarantee a 100% fresh live camera with zero leftover annotated image or stuck scan state!
@@ -525,7 +529,12 @@ export default function App() {
             }
           : await grabBestFrame(false);
         if (!frame) {
-          setOcrEvidenceNote('Camera not active — click Retry Camera or Upload Strip Photo.');
+          const msg =
+            lang === 'hi-IN'
+              ? 'कैमरा चालू नहीं है। कृपया Retry Camera, HD Photo या Upload दबाएं।'
+              : 'Camera is not active. Tap Retry Camera, HD Photo, or Upload Photo.';
+          setOcrEvidenceNote(msg);
+          confirmSpeechText = msg;
           return;
         }
         setOcrEvidenceNote('PP-OCRv4 reading tiny print...');
@@ -647,10 +656,20 @@ export default function App() {
 
   const handleConfirmPillMoveToNickname = useCallback(async () => {
     const draft = pendingMedRef.current;
-    if (!draft) return;
+    const lang = langRef.current;
+    if (!draft) {
+      setStage('SCAN_SHOW_STRIP');
+      await say(
+        nurseSay(lang, 'ASK_SCAN_STRIP', {
+          caregiverName: profileRef.current.caregiverName,
+          patientRelation: profileRef.current.patientRelation,
+        }),
+        lang
+      );
+      return;
+    }
     setStage('SCAN_NICKNAME');
     setLiveCaption('');
-    const lang = langRef.current;
     await say(
       nurseSay(lang, 'ASK_NICKNAME', {
         patientRelation: profileRef.current.patientRelation,
@@ -663,7 +682,18 @@ export default function App() {
   const handleSetCourseDuration = useCallback(
     async (days: number) => {
       const draft = pendingMedRef.current;
-      if (!draft) return;
+      const lang = langRef.current;
+      if (!draft) {
+        setStage('SCAN_SHOW_STRIP');
+        await say(
+          nurseSay(lang, 'ASK_SCAN_STRIP', {
+            caregiverName: profileRef.current.caregiverName,
+            patientRelation: profileRef.current.patientRelation,
+          }),
+          lang
+        );
+        return;
+      }
       const updated: PrescriptionItem = {
         ...draft,
         courseDays: days,
@@ -673,7 +703,6 @@ export default function App() {
       setPendingMedDraft(updated);
       setStage('SCAN_ASK_TIME');
       setLiveCaption('');
-      const lang = langRef.current;
       await say(
         nurseSay(lang, 'ASK_TIME', {
           patientRelation: profileRef.current.patientRelation,
@@ -705,7 +734,14 @@ export default function App() {
               brightness: brightnessScore(canvasOverride, canvasOverride.width, canvasOverride.height),
             }
           : await grabBestFrame(true);
-        if (!frame) return;
+        if (!frame) {
+          const msg =
+            langRef.current === 'hi-IN'
+              ? 'कैमरा चालू नहीं है। कृपया Retry Camera, HD Photo या Upload दबाएं।'
+              : 'Camera is not active. Tap Retry Camera, HD Photo, or Upload Photo.';
+          await say(msg, langRef.current);
+          return;
+        }
 
         setStatusBannerTone('VERIFY');
         const lang = langRef.current;
@@ -824,7 +860,8 @@ export default function App() {
 
       setActiveMedId(med.id);
       setStatusBannerTone('VERIFY');
-      voiceEngine.playChime(false);
+      voiceEngine.unlockAudio();
+      voiceEngine.playAttentionChime(3);
 
       const lang = langRef.current;
       const msg = nurseSay(lang, 'REMINDER', {
@@ -1059,19 +1096,28 @@ export default function App() {
             ),
           };
           setPendingMedDraft(updated);
-          await say(
-            nurseSay(detectedLang, 'CONFIRM_PILL', {
-              medName: `${newName}${newDosage ? ` ${newDosage}` : ''}`,
-              medSalt: newSalts || undefined,
-              medColor: updated.visualSignature?.dominantColorLabel || updated.stripLabel,
-              medPurpose:
-                detectedLang === 'hi-IN' && correctedId.primaryClass !== 'UNKNOWN'
-                  ? correctedId.purposeHi
-                  : updated.purpose,
-            }),
-            detectedLang
-          );
-        }
+            await say(
+              nurseSay(detectedLang, 'CONFIRM_PILL', {
+                medName: `${newName}${newDosage ? ` ${newDosage}` : ''}`,
+                medSalt: newSalts || undefined,
+                medColor: updated.visualSignature?.dominantColorLabel || updated.stripLabel,
+                medPurpose:
+                  detectedLang === 'hi-IN' && correctedId.primaryClass !== 'UNKNOWN'
+                    ? correctedId.purposeHi
+                    : updated.purpose,
+              }),
+              detectedLang
+            );
+          } else {
+            setStage('SCAN_SHOW_STRIP');
+            await say(
+              nurseSay(detectedLang, 'ASK_SCAN_STRIP', {
+                caregiverName: p.caregiverName,
+                patientRelation: p.patientRelation,
+              }),
+              detectedLang
+            );
+          }
         return;
       }
 
@@ -1091,6 +1137,9 @@ export default function App() {
           setStage('SCAN_DURATION');
           setLiveCaption('');
           await say(nurseSay(detectedLang, 'ASK_DURATION'), detectedLang);
+        } else {
+          setStage('SCAN_SHOW_STRIP');
+          await say(nurseSay(detectedLang, 'ASK_SCAN_STRIP', { patientRelation: p.patientRelation }), detectedLang);
         }
         return;
       }
@@ -1131,6 +1180,9 @@ export default function App() {
             }),
             detectedLang
           );
+        } else {
+          setStage('SCAN_SHOW_STRIP');
+          await say(nurseSay(detectedLang, 'ASK_SCAN_STRIP', { patientRelation: p.patientRelation }), detectedLang);
         }
         return;
       }
@@ -1147,7 +1199,10 @@ export default function App() {
             }),
             detectedLang
           );
-        } else {
+        } else if (
+          /\b(no|nope|done|finish|finished|start|ready|complete|nahi|nahin|nako|bas|shuru)\b/i.test(lower) ||
+          /(नहीं|नको|बस|शुरू)/.test(text)
+        ) {
           setActiveTab('COMPANION');
           setStage('PATIENT_HOME');
           setLiveCaption('');
@@ -1156,6 +1211,13 @@ export default function App() {
               caregiverName: p.caregiverName,
               patientRelation: p.patientRelation,
             }),
+            detectedLang
+          );
+        } else {
+          await say(
+            detectedLang === 'hi-IN'
+              ? 'एक और दवा जोड़ने के लिए "हाँ" बोलिए, या बुजुर्ग स्क्रीन पर जाने के लिए "शुरू करो" बोलिए।'
+              : 'Say "Add another" for another pill, or say "Start" / "Done" to open the elder companion screen.',
             detectedLang
           );
         }
@@ -1167,6 +1229,51 @@ export default function App() {
         const currentTarget = meds.find((m) => m.id === activeMedIdRef.current) || meds[0] || null;
         const parsed = parsePatientUtterance(text, meds, currentTarget);
         setLiveCaption('');
+
+        if (parsed.intent === 'REPEAT_LOUDER') {
+          voiceEngine.repeatLastSpoken();
+          return;
+        }
+
+        if (parsed.intent === 'SNOOZE' && currentTarget) {
+          snoozeMedicineReminder(currentTarget.id, 10);
+          await say(
+            detectedLang === 'hi-IN'
+              ? `ठीक है, ${currentTarget.elderNickname || currentTarget.name} के लिए 10 मिनट बाद फिर याद दिलाऊँगी।`
+              : detectedLang === 'mr-IN'
+              ? `ठीक आहे, ${currentTarget.elderNickname || currentTarget.name} साठी १० मिनिटांनी पुन्हा आठवण देईन.`
+              : `Okay, I will remind you about ${currentTarget.elderNickname || currentTarget.name} in 10 minutes.`,
+            detectedLang
+          );
+          return;
+        }
+
+        if (parsed.intent === 'WHICH_PILL') {
+          const med = parsed.matchedPrescription || currentTarget;
+          if (!med) {
+            await say(
+              detectedLang === 'hi-IN'
+                ? 'अभी कोई दवा सेट नहीं है। परिवार से सेटअप करवाइए।'
+                : 'No medicine is set up yet. Ask your family to add a strip first.',
+              detectedLang
+            );
+            return;
+          }
+          setActiveMedId(med.id);
+          setStatusBannerTone('VERIFY');
+          await say(
+            nurseSay(detectedLang, 'WHICH_PILL', {
+              patientRelation: p.patientRelation,
+              medName: `${med.name} ${med.dosage}`.trim(),
+              medColor: med.stripLabel,
+              medTime: med.scheduledTime,
+              nickname: med.elderNickname,
+              medWarning: med.doseInstruction,
+            }),
+            detectedLang
+          );
+          return;
+        }
 
         if (
           /\b(tell me about|what is this|which medicine is this|explain this|kya hai yeh|kis kaam)\b/i.test(
@@ -1230,17 +1337,6 @@ export default function App() {
           return;
         }
 
-        if (!passesZeroGuessSafety(confidence)) {
-          setStatusBannerTone('ALERT');
-          await say(
-            detectedLang === 'hi-IN'
-              ? 'कमरे में थोड़ा शोर है। मैं अंदाज़ा नहीं लगाऊँगी—कृपया साफ़ बोलिए "चेक करो" या "गोली ले ली"।'
-              : 'There is background noise. I will not guess your medicine. Please say clearly: "Check", or "I took it".',
-            detectedLang
-          );
-          return;
-        }
-
         if (parsed.intent === 'YES') {
           const pending = pendingConfirmRef.current;
           pendingConfirmRef.current = null;
@@ -1265,6 +1361,16 @@ export default function App() {
         }
 
         if (parsed.intent === 'CONFIRM_TAKEN' && currentTarget) {
+          if (!passesZeroGuessSafety(confidence)) {
+            setStatusBannerTone('ALERT');
+            await say(
+              detectedLang === 'hi-IN'
+                ? 'कमरे में थोड़ा शोर है। मैं अंदाज़ा नहीं लगाऊँगी—कृपया साफ़ बोलिए "गोली ले ली" या "चेक करो"।'
+                : 'There is background noise. I will not log your dose by guessing. Please say clearly: "I took it" or "Check".',
+              detectedLang
+            );
+            return;
+          }
           pendingConfirmRef.current = null;
           const med = parsed.matchedPrescription || currentTarget;
           setPrescriptions((prev) =>
@@ -1372,32 +1478,36 @@ export default function App() {
         );
       },
     });
-    let lock: any = null;
-    if (stage === 'PATIENT_HOME') {
-      try {
-        (navigator as any).wakeLock
-          ?.request('screen')
-          .then((l: any) => {
-            lock = l;
-          })
-          .catch(() => {});
-      } catch {
-        // ignore
-      }
-    }
     return () => {
       stop();
-      try {
-        lock?.release?.();
-      } catch {
-        // ignore
-      }
     };
   }, [prescriptions.length, stage, triggerScheduledReminder, dispatchCaregiverAlert]);
+
+  useEffect(() => {
+    if (stage !== 'PATIENT_HOME' || activeTab !== 'COMPANION') {
+      bedsidePresence.disable();
+      return;
+    }
+    bedsidePresence.setCallback((reason) => {
+      if (voiceStateRef.current === 'SPEAKING') return;
+      voiceEngine.startListening();
+      if (reason === 'pickup' && voiceStateRef.current === 'IDLE') {
+        voiceEngine.playChime(false);
+      }
+    });
+    void bedsidePresence.enable();
+    if (voiceStateRef.current !== 'SPEAKING') {
+      voiceEngine.startListening();
+    }
+    return () => {
+      bedsidePresence.disable();
+    };
+  }, [stage, activeTab]);
 
   // Start Fresh Setup (creates a new database session ID and clears current form cleanly!)
   const handleStartFreshSetup = async () => {
     voiceEngine.unlockAudio();
+    void bedsidePresence.requestMotionPermission();
     voiceEngine.setPatienceMs(1550);
     voiceEngine.stopListening();
     window.speechSynthesis?.cancel();
@@ -1417,6 +1527,8 @@ export default function App() {
   };
 
   const handleLoadSavedSession = async (sess: StoredCareSession) => {
+    voiceEngine.unlockAudio();
+    void bedsidePresence.requestMotionPermission();
     setSessionId(sess.id);
     setProfile(sess.profile);
     setPrescriptions(sess.prescriptions);
@@ -1424,6 +1536,12 @@ export default function App() {
     setActiveMedId(sess.prescriptions[0]?.id || '');
     setActiveTab('COMPANION');
     setStage('PATIENT_HOME');
+    await say(
+      nurseSay(langRef.current, 'LISTENING_READY', {
+        patientRelation: sess.profile.patientRelation,
+      }),
+      langRef.current
+    );
   };
 
   const handleDeleteSavedSession = async (id: string) => {
@@ -1432,6 +1550,8 @@ export default function App() {
   };
 
   const handleOpenExistingCompanion = async () => {
+    voiceEngine.unlockAudio();
+    void bedsidePresence.requestMotionPermission();
     setActiveTab('COMPANION');
     setStage('PATIENT_HOME');
     await triggerScheduledReminder();
@@ -1439,6 +1559,7 @@ export default function App() {
 
   // Individual Section Edit/Retry from Care Plan Tab
   const handleEditSectionFromCarePlan = async (section: 'WHO' | 'CONDITION' | 'CONTACT' | 'ADD_MED') => {
+    voiceEngine.unlockAudio();
     setActiveTab('SETUP');
     setLiveCaption('');
     if (section === 'ADD_MED') {
@@ -1481,6 +1602,8 @@ export default function App() {
   };
 
   const handleOrbTap = () => {
+    voiceEngine.unlockAudio();
+    void bedsidePresence.requestMotionPermission();
     if (voiceState === 'SPEAKING') {
       voiceEngine.interruptAndListen();
     } else if (!voiceEngine.flushNow()) {
@@ -1490,6 +1613,7 @@ export default function App() {
 
   const handleTypedSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    voiceEngine.unlockAudio();
     if (!typedText.trim()) return;
     const msg = typedText.trim();
     setTypedText('');
@@ -1570,7 +1694,9 @@ export default function App() {
                 ? 'Live'
                 : voiceState === 'SPEAKING'
                   ? 'Talk'
-                  : 'Ready'}
+                  : stage === 'PATIENT_HOME'
+                    ? 'Bedside'
+                    : 'Ready'}
             </span>
 
             {stage !== 'WELCOME' && (
@@ -1825,20 +1951,32 @@ export default function App() {
                           <div className="absolute inset-0 flex flex-col items-center justify-center text-slate-300 text-xs p-4 text-center gap-2 bg-slate-950/90">
                             <Camera className="w-8 h-8 text-amber-400" />
                             <span>{cameraError || 'Opening camera…'}</span>
-                            <div className="flex items-center gap-2">
+                            <div className="flex flex-wrap items-center justify-center gap-1.5">
                               <button
                                 type="button"
                                 onClick={() => void ensureCameraOpen()}
-                                className="px-3 py-1.5 rounded-full bg-amber-400 text-slate-950 font-black text-xs"
+                                className="px-2.5 py-1.5 rounded-full bg-amber-400 text-slate-950 font-black text-xs"
                               >
-                                Start / Retry Camera
+                                Retry Cam
                               </button>
-                              <label className="px-3 py-1.5 rounded-full bg-emerald-400 text-slate-950 font-black text-xs cursor-pointer">
-                                Upload Strip Photo
+                              <label className="px-2.5 py-1.5 rounded-full bg-sky-400 text-slate-950 font-black text-xs cursor-pointer">
+                                📸 HD Photo
                                 <input
                                   type="file"
                                   accept="image/*"
                                   capture="environment"
+                                  className="hidden"
+                                  onChange={(e) => {
+                                    handleUploadStripPhoto(e.target.files?.[0] || null, 'ENROLL');
+                                    e.target.value = '';
+                                  }}
+                                />
+                              </label>
+                              <label className="px-2.5 py-1.5 rounded-full bg-emerald-400 text-slate-950 font-black text-xs cursor-pointer">
+                                Upload
+                                <input
+                                  type="file"
+                                  accept="image/*"
                                   className="hidden"
                                   onChange={(e) => {
                                     handleUploadStripPhoto(e.target.files?.[0] || null, 'ENROLL');
@@ -1874,18 +2012,12 @@ export default function App() {
 
                         {stage === 'SCAN_SHOW_STRIP' && (
                           <div className="absolute top-2.5 inset-x-2.5 flex items-center justify-between gap-1.5 pointer-events-none">
-                            {liveOcrPreview ? (
-                              <button
-                                type="button"
-                                onClick={() => void runCameraFirstEnrollScan('')}
-                                className="pointer-events-auto min-w-0 flex-1 px-2.5 py-1 rounded-full bg-emerald-400 text-slate-950 font-black text-[10px] shadow-lg truncate text-left"
-                                title="Tap to confirm this detected medicine"
+                            <div className="flex items-center gap-1 min-w-0 flex-1 pointer-events-auto">
+                              <label
+                                className="shrink-0 px-2 py-1 rounded-full bg-slate-900/90 text-sky-300 border border-sky-400/40 font-black text-[10px] cursor-pointer shadow"
+                                title="Take a crisp native 12MP macro photo"
                               >
-                                ✓ Sees: {liveOcrPreview}
-                              </button>
-                            ) : (
-                              <label className="pointer-events-auto shrink-0 px-2.5 py-1 rounded-full bg-slate-900/90 text-emerald-300 border border-emerald-400/40 font-black text-[10px] cursor-pointer shadow">
-                                Upload Photo
+                                📸 HD
                                 <input
                                   type="file"
                                   accept="image/*"
@@ -1897,7 +2029,32 @@ export default function App() {
                                   }}
                                 />
                               </label>
-                            )}
+                              <label
+                                className="shrink-0 px-2 py-1 rounded-full bg-slate-900/90 text-emerald-300 border border-emerald-400/40 font-black text-[10px] cursor-pointer shadow"
+                                title="Choose a strip photo from gallery or files"
+                              >
+                                Upload
+                                <input
+                                  type="file"
+                                  accept="image/*"
+                                  className="hidden"
+                                  onChange={(e) => {
+                                    handleUploadStripPhoto(e.target.files?.[0] || null, 'ENROLL');
+                                    e.target.value = '';
+                                  }}
+                                />
+                              </label>
+                              {liveOcrPreview && (
+                                <button
+                                  type="button"
+                                  onClick={() => void runCameraFirstEnrollScan('')}
+                                  className="min-w-0 flex-1 px-2 py-1 rounded-full bg-emerald-400 text-slate-950 font-black text-[10px] shadow-lg truncate text-left"
+                                  title="Tap to confirm this detected medicine"
+                                >
+                                  ✓ {liveOcrPreview}
+                                </button>
+                              )}
+                            </div>
                             {!isScanning && (
                               <button
                                 type="button"
@@ -2169,20 +2326,32 @@ export default function App() {
                   <div className="absolute inset-0 flex flex-col items-center justify-center text-slate-300 text-xs gap-2 bg-slate-950/90 p-3 text-center">
                     <Camera className="w-8 h-8 text-amber-400" />
                     <span>{cameraError || 'Camera Ready'}</span>
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center justify-center gap-1.5">
                       <button
                         type="button"
                         onClick={() => void ensureCameraOpen()}
-                        className="px-3 py-1.5 rounded-full bg-amber-400 text-slate-950 font-black text-xs"
+                        className="px-2.5 py-1.5 rounded-full bg-amber-400 text-slate-950 font-black text-xs"
                       >
-                        Start / Retry Camera
+                        Retry Cam
                       </button>
-                      <label className="px-3 py-1.5 rounded-full bg-emerald-400 text-slate-950 font-black text-xs cursor-pointer">
-                        Upload Photo
+                      <label className="px-2.5 py-1.5 rounded-full bg-sky-400 text-slate-950 font-black text-xs cursor-pointer">
+                        📸 HD Photo
                         <input
                           type="file"
                           accept="image/*"
                           capture="environment"
+                          className="hidden"
+                          onChange={(e) => {
+                            handleUploadStripPhoto(e.target.files?.[0] || null, 'VERIFY');
+                            e.target.value = '';
+                          }}
+                        />
+                      </label>
+                      <label className="px-2.5 py-1.5 rounded-full bg-emerald-400 text-slate-950 font-black text-xs cursor-pointer">
+                        Upload
+                        <input
+                          type="file"
+                          accept="image/*"
                           className="hidden"
                           onChange={(e) => {
                             handleUploadStripPhoto(e.target.files?.[0] || null, 'VERIFY');
@@ -2204,17 +2373,17 @@ export default function App() {
                   </button>
                 )}
 
-                <div className="absolute bottom-2 inset-x-3 flex items-center justify-between gap-1.5">
+                <div className="absolute bottom-2 inset-x-2.5 flex items-center justify-between gap-1">
                   <button
                     type="button"
                     onClick={() => void verifyMedicineInCamera(false)}
-                    className="px-2.5 py-1 rounded-full bg-emerald-400 text-slate-950 text-[10px] font-black flex items-center gap-1"
+                    className="px-2 py-1 rounded-full bg-emerald-400 text-slate-950 text-[10px] font-black flex items-center gap-1"
                   >
                     <RefreshCw className={`w-3 h-3 ${isScanning ? 'animate-spin' : ''}`} />
-                    <span>{isScanning ? 'Reading…' : 'Verify / Retry'}</span>
+                    <span>{isScanning ? 'Reading…' : 'Verify'}</span>
                   </button>
-                  <label className="px-2.5 py-1 rounded-full bg-slate-950/90 text-emerald-300 border border-emerald-400/40 text-[10px] font-black cursor-pointer">
-                    Upload Photo
+                  <label className="px-2 py-1 rounded-full bg-slate-950/90 text-sky-300 border border-sky-400/40 text-[10px] font-black cursor-pointer">
+                    📸 HD
                     <input
                       type="file"
                       accept="image/*"
@@ -2226,12 +2395,24 @@ export default function App() {
                       }}
                     />
                   </label>
+                  <label className="px-2 py-1 rounded-full bg-slate-950/90 text-emerald-300 border border-emerald-400/40 text-[10px] font-black cursor-pointer">
+                    Upload
+                    <input
+                      type="file"
+                      accept="image/*"
+                      className="hidden"
+                      onChange={(e) => {
+                        handleUploadStripPhoto(e.target.files?.[0] || null, 'VERIFY');
+                        e.target.value = '';
+                      }}
+                    />
+                  </label>
                   <button
                     type="button"
                     onClick={() => void verifyMedicineInCamera(true)}
-                    className="px-2.5 py-1 rounded-full bg-slate-950/85 text-amber-300 border border-amber-400/40 text-[10px] font-black"
+                    className="px-2 py-1 rounded-full bg-slate-950/85 text-amber-300 border border-amber-400/40 text-[10px] font-black"
                   >
-                    What Is This Pill?
+                    Identify?
                   </button>
                 </div>
               </div>
@@ -2390,7 +2571,7 @@ export default function App() {
                       <div className="text-[11px] text-emerald-300 truncate">
                         {liveCaption
                           ? `“${liveCaption}”`
-                          : 'Say "Check", "Retry", "What is this?", or "I took it"'}
+                          : 'Say "which pill", "check", "I took it", or "snooze"'}
                       </div>
                     </div>
                   </div>
@@ -2434,8 +2615,11 @@ export default function App() {
             <button
               type="button"
               onClick={() => {
+                voiceEngine.unlockAudio();
+                void bedsidePresence.requestMotionPermission();
                 setActiveTab('COMPANION');
                 setStage('PATIENT_HOME');
+                voiceEngine.startListening();
               }}
               className={`flex flex-col items-center gap-0.5 py-1 rounded-xl text-[10px] font-black transition-colors ${activeTab === 'COMPANION' ? 'text-amber-400 bg-amber-400/10' : 'text-slate-400'
                 }`}

@@ -55,7 +55,9 @@ export function nurseSay(
     | 'ASK_TIME'
     | 'ASK_MORE'
     | 'PATIENT_READY'
-    | 'REMINDER',
+    | 'REMINDER'
+    | 'WHICH_PILL'
+    | 'LISTENING_READY',
   vars: {
     caregiverName?: string;
     patientRelation?: string;
@@ -97,9 +99,13 @@ export function nurseSay(
       case 'ASK_MORE':
         return `${vars.medName} (${vars.medTime}) सेव हो गई! एक और दवा जोड़ने के लिए "हाँ" बोलिए, या "शुरू करो" बोलिए।`;
       case 'PATIENT_READY':
-        return `सेटअप पूरा हो गया ${cg}! अब मैं ${pt} के साथ हूँ। वे कभी भी पत्ता कैमरे में दिखाकर चेक कर सकते हैं।`;
+        return `सेटअप पूरा हो गया ${cg}! अब मैं ${pt} के साथ हूँ। माइक चालू रहेगा—बोलिए "कौन सी गोली", "चेक करो", या "गोली ले ली"।`;
       case 'REMINDER':
-        return `नमस्ते ${pt}! ${vars.medTime} बज गए हैं—आपकी ${vars.nickname ? `"${vars.nickname}" (${vars.medName})` : `${vars.medName} (${vars.medColor})`} लेने का समय है। पत्ता कैमरे के सामने दिखाइए, मैं चेक करती हूँ।`;
+        return `नमस्ते ${pt}! ${vars.medTime} बज गए हैं—आपकी ${vars.nickname ? `"${vars.nickname}" (${vars.medName})` : `${vars.medName} (${vars.medColor})`} लेने का समय है। पत्ता कैमरे के सामने दिखाइए, या बोलिए "कौन सी गोली"।`;
+      case 'WHICH_PILL':
+        return `अभी ${vars.medTime || 'यह समय'} की दवा है: ${vars.nickname ? `"${vars.nickname}"` : vars.medName || 'आपकी गोली'}${vars.medColor ? ` — ${vars.medColor}` : ''}। ${vars.medWarning || 'एक गोली पानी के साथ लीजिए।'} पत्ता दिखाकर "चेक" बोलिए।`;
+      case 'LISTENING_READY':
+        return `मैं सुन रही हूँ ${pt}। बोलिए "कौन सी गोली", "चेक", या "गोली ले ली"।`;
     }
   }
 
@@ -124,9 +130,13 @@ export function nurseSay(
       case 'ASK_MORE':
         return `${vars.medName} (${vars.medTime}) सेव्ह झाले! अजून जोडण्यासाठी "हो" बोला, किंवा "सुरू करा" बोला.`;
       case 'PATIENT_READY':
-        return `सेटअप पूर्ण झालं ${cg}! आता मी ${pt} सोबत आहे.`;
+        return `सेटअप पूर्ण झालं ${cg}! आता मी ${pt} सोबत आहे. माइक चालू राहील—बोला "कोणती गोळी", "चेक", किंवा "गोळी घेतली".`;
       case 'REMINDER':
-        return `नमस्कार ${pt}! ${vars.medTime} झाले आहेत—तुमची ${vars.nickname || vars.medName} (${vars.medColor}) घ्यायची वेळ झाली आहे. पाकीट कॅमेऱ्यासमोर दाखवा.`;
+        return `नमस्कार ${pt}! ${vars.medTime} झाले आहेत—तुमची ${vars.nickname || vars.medName} (${vars.medColor}) घ्यायची वेळ झाली आहे. पाकीट दाखवा, किंवा बोला "कोणती गोळी".`;
+      case 'WHICH_PILL':
+        return `आता ${vars.medTime || 'ही वेळ'} ची गोळी: ${vars.nickname || vars.medName || 'तुमची गोळी'}${vars.medColor ? ` — ${vars.medColor}` : ''}. ${vars.medWarning || 'एका गोळी पाण्यासोबत घ्या.'} पाकीट दाखवून "चेक" बोला.`;
+      case 'LISTENING_READY':
+        return `मी ऐकत आहे ${pt}. बोला "कोणती गोळी", "चेक", किंवा "गोळी घेतली".`;
     }
   }
 
@@ -154,8 +164,12 @@ export function nurseSay(
     case 'ASK_MORE':
       return `Saved ${vars.medName} for ${vars.medTime}. Say "Add another" for one more pill, or say "Start" for ${pt.toLowerCase()}'s screen.`;
     case 'PATIENT_READY':
-      return `All set, ${cg}! Your ${pt.toLowerCase()} can hold any strip to the camera anytime to verify it live.`;
+      return `All set, ${cg}! I am with your ${pt.toLowerCase()} now. The mic stays on — they can say "which pill", "check", or "I took it".`;
     case 'REMINDER':
-      return `Namaste ${pt}! It is ${vars.medTime}, time for your ${vars.nickname ? `"${vars.nickname}" (${vars.medName})` : `${vars.medName} (${vars.medColor})`}. Hold the strip up to the camera so I can check it.`;
+      return `Namaste ${pt}! It is ${vars.medTime}, time for your ${vars.nickname ? `"${vars.nickname}" (${vars.medName})` : `${vars.medName} (${vars.medColor})`}. Hold the strip up, or say "which pill".`;
+    case 'WHICH_PILL':
+      return `The dose due now is ${vars.nickname ? `"${vars.nickname}"` : vars.medName || 'your tablet'}${vars.medColor ? ` — the ${vars.medColor}` : ''} at ${vars.medTime || 'this time'}. ${vars.medWarning || 'Take one tablet with water.'} Hold that strip up and say "Check".`;
+    case 'LISTENING_READY':
+      return `I am listening, ${pt}. Say "which pill", "check", or "I took it".`;
   }
 }

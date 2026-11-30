@@ -39,7 +39,10 @@ export class VoiceEngine {
   private patienceMs = IS_IOS ? 1050 : 1150;
   private lastStartAt = 0;
   private fastFailStreak = 0;
-  private ignoreUntilMs = 0; // 350ms post-TTS echo guard so AI never hears its own tail voice!
+  private ignoreUntilMs = 0; // 550ms post-TTS echo guard so AI never hears its own tail voice!
+  private speechPrimed = false;
+  private activeUtterance: SpeechSynthesisUtterance | null = null;
+  private ttsKeepAliveTimer: ReturnType<typeof setInterval> | null = null;
 
   constructor() {
     if (typeof window !== 'undefined') {
@@ -224,8 +227,8 @@ export class VoiceEngine {
 
     this.recognition.onend = () => {
       this.isListening = false;
-      if (IS_IOS && (this.committedBuffer || this.interimBuffer) && !this.isSpeaking) {
-        this.flushNow();
+      if ((this.committedBuffer || this.interimBuffer) && !this.isSpeaking) {
+        this.flushNow(false);
       }
 
       if (this.shouldKeepListening && !this.isSpeaking) {
@@ -234,12 +237,7 @@ export class VoiceEngine {
         const restartDelay = this.fastFailStreak > 2 ? Math.min(5000, 500 * this.fastFailStreak) : 40;
         setTimeout(() => {
           if (this.shouldKeepListening && !this.isSpeaking && !this.isListening) {
-            try {
-              this.recognition.lang = this.language;
-              this.recognition.start();
-            } catch {
-              // Ignore rapid restart race
-            }
+            this.tryStartRecognition(0);
           }
         }, restartDelay);
       } else if (!this.isSpeaking) {
@@ -291,6 +289,17 @@ export class VoiceEngine {
       }
       if ('speechSynthesis' in window) {
         window.speechSynthesis.getVoices?.();
+        if (!this.speechPrimed) {
+          this.speechPrimed = true;
+          try {
+            const primer = new SpeechSynthesisUtterance(' ');
+            primer.volume = 0;
+            primer.rate = 10;
+            window.speechSynthesis.speak(primer);
+          } catch {
+            // ignore
+          }
+        }
       }
     } catch {
       // ignore
@@ -313,18 +322,35 @@ export class VoiceEngine {
     this.onStatusCallback = cb;
   }
 
+  public playAttentionChime(rounds = 3): void {
+    for (let r = 0; r < rounds; r++) {
+      setTimeout(() => this.playChime(true), r * 850);
+    }
+  }
+
   public startListening() {
     if (!this.recognition) {
       this.onStatusCallback?.('IDLE', 'Browser mic unavailable — use Type mode');
       return;
     }
     this.shouldKeepListening = true;
-    if (!this.isListening && !this.isSpeaking) {
+    this.tryStartRecognition(0);
+  }
+
+  private tryStartRecognition(attempt: number) {
+    if (!this.recognition || this.isListening || this.isSpeaking || !this.shouldKeepListening) return;
+    try {
+      this.recognition.lang = this.language;
+      this.recognition.start();
+    } catch {
       try {
-        this.recognition.lang = this.language;
-        this.recognition.start();
+        this.recognition.abort();
       } catch {
-        // Ignore if already active
+        // ignore
+      }
+      if (this.shouldKeepListening && !this.isSpeaking) {
+        const delay = Math.min(1200, 180 * (attempt + 1));
+        setTimeout(() => this.tryStartRecognition(attempt + 1), delay);
       }
     }
   }
@@ -341,8 +367,11 @@ export class VoiceEngine {
 
   private probeNeuralTtsOnce() {
     if (this.neuralTtsAvailable !== null || typeof fetch === 'undefined') return;
-    fetch('/api/health')
+    const ctrl = new AbortController();
+    const t = setTimeout(() => ctrl.abort(), 1200);
+    fetch('/api/health', { signal: ctrl.signal })
       .then(async (res) => {
+        clearTimeout(t);
         const ct = res.headers.get('content-type') || '';
         if (res.ok && ct.includes('application/json')) {
           const data = await res.json();
@@ -352,11 +381,21 @@ export class VoiceEngine {
         this.neuralTtsAvailable = false;
       })
       .catch(() => {
-        // Leave null on transient network hiccup so future /api/tts calls can still try
+        clearTimeout(t);
+        this.neuralTtsAvailable = false;
       });
   }
 
+  private clearTtsKeepAlive() {
+    if (this.ttsKeepAliveTimer) {
+      clearInterval(this.ttsKeepAliveTimer);
+      this.ttsKeepAliveTimer = null;
+    }
+  }
+
   private stopActiveTtsAudio() {
+    this.clearTtsKeepAlive();
+    this.activeUtterance = null;
     if (this.activeTtsAudio) {
       try {
         this.activeTtsAudio.onended = null;
@@ -437,7 +476,7 @@ export class VoiceEngine {
         osc.frequency.setValueAtTime(freq, ctx.currentTime + idx * 0.16);
 
         gain.gain.setValueAtTime(0.001, ctx.currentTime + idx * 0.16);
-        gain.gain.exponentialRampToValueAtTime(0.32, ctx.currentTime + idx * 0.16 + 0.04);
+        gain.gain.exponentialRampToValueAtTime(urgent ? 0.48 : 0.34, ctx.currentTime + idx * 0.16 + 0.04);
         gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + idx * 0.16 + 0.14);
 
         osc.connect(gain);
@@ -473,10 +512,10 @@ export class VoiceEngine {
       }
 
       this.isSpeaking = true;
-      // Strict half-duplex echo lock on ALL platforms: pause mic while nurse speaks so speakers never self-trigger!
+      // Strict half-duplex echo lock on ALL platforms: abort mic while nurse speaks so tail audio never self-triggers!
       if (this.recognition && this.isListening) {
         try {
-          this.recognition.stop();
+          this.recognition.abort();
         } catch {
           // Ignore
         }
@@ -493,7 +532,7 @@ export class VoiceEngine {
           return;
         }
         this.isSpeaking = false;
-        this.ignoreUntilMs = Date.now() + 350;
+        this.ignoreUntilMs = Date.now() + 550;
         this.resetBuffers();
         if (keepListeningAfter) {
           this.shouldKeepListening = true;
@@ -504,13 +543,7 @@ export class VoiceEngine {
             this.onStatusCallback?.('IDLE', 'Tap Mic to speak');
             setTimeout(() => {
               if (token === this.speechToken && this.shouldKeepListening && !this.isSpeaking && !this.isListening) {
-                try {
-                  this.recognition.lang = this.language;
-                  this.recognition.start();
-                } catch {
-                  // iOS Safari may require a user tap — badge truthfully stays 'Ready / Tap Mic'
-                  this.onStatusCallback?.('IDLE', 'Tap green Mic button to speak');
-                }
+                this.tryStartRecognition(0);
               }
             }, 140);
           }
@@ -552,17 +585,38 @@ export class VoiceEngine {
           const bestVoice = preferredIndianFemale || pool[0];
           if (bestVoice) utterance.voice = bestVoice;
 
+          this.activeUtterance = utterance;
           utterance.onend = finish;
           utterance.onerror = finish;
           window.speechSynthesis.speak(utterance);
 
+          // Chrome desktop/Android 15s speechSynthesis silence bug keep-alive
+          this.clearTtsKeepAlive();
+          if (!IS_IOS) {
+            this.ttsKeepAliveTimer = setInterval(() => {
+              if (resolved || token !== this.speechToken) {
+                this.clearTtsKeepAlive();
+                return;
+              }
+              if (window.speechSynthesis.speaking) {
+                try {
+                  window.speechSynthesis.pause();
+                  window.speechSynthesis.resume();
+                } catch {
+                  // ignore
+                }
+              }
+            }, 4000);
+          }
+
           const startedAt = Date.now();
-          const fallbackMs = Math.max(2500, Math.min(12000, spokenText.length * 75));
+          const maxWaitMs = Math.max(12000, spokenText.length * 140);
+          const fallbackMs = Math.max(2500, Math.min(10000, spokenText.length * 75));
           const watchdog = () => {
             if (resolved || token !== this.speechToken) return;
-            const stuck = Date.now() - startedAt > 45000;
+            const stuck = Date.now() - startedAt > maxWaitMs;
             if (!stuck && window.speechSynthesis.speaking) {
-              setTimeout(watchdog, 1500);
+              setTimeout(watchdog, 1200);
               return;
             }
             finish();
@@ -570,7 +624,9 @@ export class VoiceEngine {
           setTimeout(watchdog, fallbackMs);
         };
         try {
-          window.speechSynthesis.cancel();
+          if (window.speechSynthesis.speaking || window.speechSynthesis.pending) {
+            window.speechSynthesis.cancel();
+          }
           if (sync) {
             runSpeak();
           } else {
@@ -581,16 +637,16 @@ export class VoiceEngine {
         }
       };
 
-      // Probe /api/health JSON once; if running on static host (e.g. Firebase Hosting) without /api/tts,
-      // speak synchronously via browser TTS so iPhone Safari never mutes and never double-speaks!
+      // Probe /api/health JSON once; if backend is not confirmed (e.g. Firebase Hosting),
+      // speak synchronously via browser TTS inside user gesture so iOS Safari never mutes or delays 5.5s!
       this.probeNeuralTtsOnce();
-      if (this.neuralTtsAvailable === false) {
+      if (this.neuralTtsAvailable !== true) {
         speakWithBrowserFallback(true);
         return;
       }
 
       const ctrl = new AbortController();
-      const fetchTimer = setTimeout(() => ctrl.abort(), 5500);
+      const fetchTimer = setTimeout(() => ctrl.abort(), 2200);
       fetch('/api/tts', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },

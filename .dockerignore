@@ -6,5 +6,8 @@ dist
 .firebase
 vision-lab
 promo-video
+__pycache__
+*.pyc
+eng.traineddata
 .env.*
 !.env.example

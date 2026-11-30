@@ -3,12 +3,14 @@ import { normalizeIndicForParsing } from './indicNormalizer';
 
 export type VoiceIntentType =
   | 'IDENTIFY_PILL'
+  | 'WHICH_PILL'
   | 'CONFIRM_TAKEN'
   | 'TAKEN_WITH_SYMPTOM'
   | 'REPORT_SYMPTOM'
   | 'YES'
   | 'NO'
   | 'REPEAT_LOUDER'
+  | 'SNOOZE'
   | 'UNKNOWN';
 
 export interface ParsedVoiceIntent {
@@ -112,29 +114,51 @@ const REPEAT_KEYWORDS = [
   'punha sanga',
 ];
 
-const IDENTIFY_TRIGGER_WORDS = [
+const WHICH_TRIGGER_WORDS = [
   'kaunsi',
   'konsi',
   'which',
   'kuthli',
   'konchi',
-  'dawa',
-  'goli',
-  'medicine',
-  'tablet',
-  'pill',
-  'batao',
+  'konti',
+  'leni hai',
+  'table par',
+  'which tablet',
+  'which pill',
+  'which medicine',
+  'kaun si',
+  'koun si',
+  'कौन सी',
+  'कोणती',
+];
+
+const CHECK_TRIGGER_WORDS = [
   'check',
   'scan',
+  'verify',
   'dekho',
-  'table',
-  'patti',
-  'strip',
-  'leni',
-  'kya',
-  'hai',
-  'कौन सी',
-  'गोली',
+  'retry',
+  'rescan',
+  'again',
+  'phir se',
+  'dobara',
+  'चेक',
+  'स्कैन',
+  'देखो',
+];
+
+const SNOOZE_KEYWORDS = [
+  'snooze',
+  'later',
+  '10 minutes',
+  'ten minutes',
+  'ten minute',
+  'das minute',
+  'thodi der',
+  'baad mein',
+  'baad me',
+  'not now',
+  'thoda time',
 ];
 
 /**
@@ -399,6 +423,17 @@ export function parsePatientUtterance(
     };
   }
 
+  const snoozeMatch = bestFuzzyMatchAgainstList(clean, SNOOZE_KEYWORDS, 0.8);
+  if (snoozeMatch.matched) {
+    return {
+      intent: 'SNOOZE',
+      matchedPrescription: bestMed || activeScheduledMed || null,
+      matchedSymptom: null,
+      matchedKeywords: [snoozeMatch.matched],
+      fuzzyScore: snoozeMatch.score,
+    };
+  }
+
   // 4. Check for explicit YES / NO
   const tokens = clean.replace(/[^\p{L}\p{N}\s]/gu, ' ').split(/\s+/).filter(Boolean);
   const yesMatch = bestFuzzyMatchAgainstList(clean, YES_KEYWORDS, 0.80);
@@ -424,18 +459,32 @@ export function parsePatientUtterance(
     };
   }
 
-  // 5. Check for Pill Identification query ("Table par konsi goli leni hai?", "Which tablet on the table should I take?")
-  const identifyTrigger = bestFuzzyMatchAgainstList(clean, IDENTIFY_TRIGGER_WORDS, 0.74);
-  if (bestMed || identifyTrigger.matched) {
+  // 5. "Table par konsi goli leni hai?" — speak the due strip. Camera check is a separate intent.
+  const whichTrigger = bestFuzzyMatchAgainstList(clean, WHICH_TRIGGER_WORDS, 0.74);
+  const checkTrigger = bestFuzzyMatchAgainstList(clean, CHECK_TRIGGER_WORDS, 0.74);
+  if (whichTrigger.matched && !checkTrigger.matched) {
+    return {
+      intent: 'WHICH_PILL',
+      matchedPrescription: bestMed || activeScheduledMed || prescriptions.find((p) => p.status === 'PENDING') || prescriptions[0] || null,
+      matchedSymptom: null,
+      matchedKeywords: [
+        ...(matchedMedKeyword ? [matchedMedKeyword] : []),
+        whichTrigger.matched,
+      ],
+      fuzzyScore: Math.max(bestMedScore, whichTrigger.score),
+    };
+  }
+
+  if (bestMed || checkTrigger.matched) {
     return {
       intent: 'IDENTIFY_PILL',
       matchedPrescription: bestMed || activeScheduledMed || prescriptions[0] || null,
       matchedSymptom: null,
       matchedKeywords: [
         ...(matchedMedKeyword ? [matchedMedKeyword] : []),
-        ...(identifyTrigger.matched ? [identifyTrigger.matched] : []),
+        ...(checkTrigger.matched ? [checkTrigger.matched] : []),
       ],
-      fuzzyScore: Math.max(bestMedScore, identifyTrigger.score || 0.86),
+      fuzzyScore: Math.max(bestMedScore, checkTrigger.score || 0.86),
     };
   }
 

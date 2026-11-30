@@ -282,7 +282,7 @@ const LABEL_STOPWORDS = new Set(
     'GASTRO RESISTANT GASTRO-RESISTANT ENTERIC TITANIUM DIOXIDE EXCIPIENTS QS STRIP BLISTER RETAIL SALE NOT VETERINARY REGISTERED TRADE MARK ' +
     'HEALTHCARE LIFESCIENCES REDDY CIPLA RXMAXX RXMA RXMAX AAN SHARAB COMP OSHIWARA JOGESWARI VILLAGE SOLAN ROAD ' +
     'MUMBAI ANDHERI SUPREME CHAMBERS VEERA DESAI MAHIMA CHEMIST SIKKIM KANDIVLI ESTATE BLOCK SOUTH ' +
-    'DISTRICT BHARIKHOLA JORETHANG BADDY BADDI TEHSIL NALAGARH IPCA'
+    'DISTRICT BHARIKHOLA JORETHANG BADDY BADDI TEHSIL NALAGARH IPCA MIDBY MIIDBY MFDBY MKTD MKTDBY HRIHEALL INGLC INGLCO'
   ).split(/\s+/)
 );
 
@@ -314,10 +314,10 @@ const titleCase = (s: string) => s.charAt(0).toUpperCase() + s.slice(1).toLowerC
 /** Strip single leading Rx/tick OCR noise artifact and recover partial crinkled-foil brands. */
 function cleanBrandBase(rawBase: string): string {
   const b = rawBase.toUpperCase();
-  if (/^[VI]?TOOTHLAC$/.test(b) || /^IOOTHLAC$/.test(b)) return 'TOOTHLAC';
+  if (/^[VIZ]?TOOTHLAC$/.test(b) || /^IOOTHLAC$/.test(b)) return 'TOOTHLAC';
   if (/^(ZERO|RO|ERO)DOL$/.test(b)) return 'ZERODOL';
   if (/^Z[EO]N(IX|I|X)?$/.test(b)) return 'ZENIX';
-  if (b.length >= 8 && /^[VX][^AEIOU][A-Z]{6,}$/.test(b)) {
+  if (b.length >= 8 && /^[VXZ][^AEIOU][A-Z]{6,}$/.test(b)) {
     return b.slice(1);
   }
   return b;
