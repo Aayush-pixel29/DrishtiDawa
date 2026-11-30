@@ -30,16 +30,16 @@ export class VoiceEngine {
   private onStatusCallback: StatusCallback | null = null;
   private isSupported = false;
 
-  // Patient silence-window utterance buffer (responsive 1.05s/480ms final-grace window)
+  // Responsive utterance buffer (zero-lag 250ms fast-final grace & 850ms silence flush)
   private committedBuffer = '';
   private interimBuffer = '';
   private committedResultIndices = new Set<number>();
   private lastConfidence = 0.91;
   private silenceTimer: ReturnType<typeof setTimeout> | null = null;
-  private patienceMs = IS_IOS ? 1050 : 1150;
+  private patienceMs = IS_IOS ? 800 : 850;
   private lastStartAt = 0;
   private fastFailStreak = 0;
-  private ignoreUntilMs = 0; // 550ms post-TTS echo guard so AI never hears its own tail voice!
+  private ignoreUntilMs = 0; // 300ms post-TTS echo guard so AI never hears its own tail voice!
   private speechPrimed = false;
   private activeUtterance: SpeechSynthesisUtterance | null = null;
   private ttsKeepAliveTimer: ReturnType<typeof setInterval> | null = null;
@@ -62,8 +62,8 @@ export class VoiceEngine {
 
   public setPatienceMs(ms: number) {
     this.patienceMs = IS_IOS
-      ? Math.max(900, Math.min(1800, ms))
-      : Math.max(1000, Math.min(2000, ms));
+      ? Math.max(650, Math.min(1350, ms))
+      : Math.max(650, Math.min(1450, ms));
   }
 
   private clearSilenceTimer() {
@@ -198,8 +198,8 @@ export class VoiceEngine {
           isFinal: false,
           language: this.language,
         });
-        // Fast final-grace flush: once browser marks utterance final and no interim words trail, commit in 480ms!
-        const flushDelay = sawNewFinal && !newInterim ? Math.min(480, this.patienceMs) : this.patienceMs;
+        // Instant final-grace flush: once browser marks utterance final with no trailing interim words, commit in 250ms!
+        const flushDelay = sawNewFinal && !newInterim ? Math.min(250, this.patienceMs) : this.patienceMs;
         this.scheduleFlush(flushDelay);
       }
     };
@@ -532,7 +532,7 @@ export class VoiceEngine {
           return;
         }
         this.isSpeaking = false;
-        this.ignoreUntilMs = Date.now() + 550;
+        this.ignoreUntilMs = Date.now() + 300;
         this.resetBuffers();
         if (keepListeningAfter) {
           this.shouldKeepListening = true;
@@ -545,7 +545,7 @@ export class VoiceEngine {
               if (token === this.speechToken && this.shouldKeepListening && !this.isSpeaking && !this.isListening) {
                 this.tryStartRecognition(0);
               }
-            }, 140);
+            }, 60);
           }
         } else {
           this.shouldKeepListening = false;

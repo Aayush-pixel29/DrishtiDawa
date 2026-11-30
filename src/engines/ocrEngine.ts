@@ -91,7 +91,8 @@ function extractTokensFromLine(lineText: string, confPct: number): HighConfidenc
 
 async function callPpOcrApi(
   canvas: HTMLCanvasElement,
-  fast = false
+  fast = false,
+  hd = false
 ): Promise<{
   text: string;
   trustedWords: HighConfidenceWord[];
@@ -100,18 +101,18 @@ async function callPpOcrApi(
   elapsedMs?: number;
   confidence: number;
 } | null> {
-  const blob = await canvasToJpegBlob(canvas, fast ? 0.85 : 0.92);
+  const blob = await canvasToJpegBlob(canvas, fast ? 0.85 : 0.94);
   if (!blob) return null;
   const fd = new FormData();
   fd.append('file', blob, 'strip.jpg');
   const ctrl = new AbortController();
   if (fast) activePeekAbort = ctrl;
-  const timeoutMs = fast ? 5000 : 20000;
+  const timeoutMs = fast ? 5000 : hd ? 26000 : 20000;
   const t = setTimeout(() => ctrl.abort(), timeoutMs);
   const wantAnnotate = !fast;
   try {
     const res = await fetch(
-      `/api/scan?fast=${fast ? 'true' : 'false'}&annotate=${wantAnnotate ? 'true' : 'false'}`,
+      `/api/scan?fast=${fast ? 'true' : 'false'}&annotate=${wantAnnotate ? 'true' : 'false'}&hd=${hd ? 'true' : 'false'}`,
       {
         method: 'POST',
         body: fd,
@@ -467,7 +468,7 @@ function enhanceFoilCanvasForPpOcr(src: HTMLCanvasElement, maxDim = 960): HTMLCa
  * Runs 360° Multi-Orientation (0° + 90° CW + 270° CCW + conditional 180°) PP-OCRv4 ONNX directly in the browser!
  * Produces the exact same annotated bounding-box JPEG, detectedLines, and trustedWords as `backend/vision_server.py`.
  */
-async function runInBrowserPpOcr360(src: HTMLCanvasElement): Promise<{
+async function runInBrowserPpOcr360(src: HTMLCanvasElement, hd = false): Promise<{
   text: string;
   trustedWords: HighConfidenceWord[];
   detectedLines: DetectedOcrLine[];
@@ -480,7 +481,7 @@ async function runInBrowserPpOcr360(src: HTMLCanvasElement): Promise<{
   if (!svc) return null;
 
   const t0 = performance.now();
-  const baseEnhanced = enhanceFoilCanvasForPpOcr(src, 920);
+  const baseEnhanced = enhanceFoilCanvasForPpOcr(src, hd ? 1280 : 960);
   const rotCanvases: Record<number, HTMLCanvasElement> = {
     0: baseEnhanced,
     90: rotateCanvas(baseEnhanced, 90),
@@ -852,7 +853,7 @@ export async function peekLiveStripText(_video: HTMLVideoElement): Promise<strin
  *  Primary: Local zero-key PP-OCRv4 ONNX backend (0° + 90° + 270° with CLAHE glare flattening & smart early-exit)
  *  Fallback: Browser Tesseract.js composite pass when running without the Python backend
  */
-export async function readLabel(src: HTMLCanvasElement, brightness = 128): Promise<OcrResult> {
+export async function readLabel(src: HTMLCanvasElement, brightness = 128, hd = false): Promise<OcrResult> {
   // Immediately abort any background peek so tapping Scan Now NEVER waits behind it!
   if (activePeekAbort) {
     try {
@@ -872,7 +873,7 @@ export async function readLabel(src: HTMLCanvasElement, brightness = 128): Promi
   try {
     // Tier 1: Local/Docker/Tunnel Python PP-OCRv4 ONNX backend (if running)
     if (await checkPpOcrBackend()) {
-      const pp = await callPpOcrApi(src, false);
+      const pp = await callPpOcrApi(src, false, hd);
       if (pp !== null) {
         return {
           text: pp.text,
@@ -889,7 +890,7 @@ export async function readLabel(src: HTMLCanvasElement, brightness = 128): Promi
     }
 
     // Tier 2: In-Browser 360° PP-OCRv4 ONNX WebAssembly Engine (runs on Firebase Static Hosting, iPhone, Android, Laptop!)
-    const webPp = await runInBrowserPpOcr360(src);
+    const webPp = await runInBrowserPpOcr360(src, hd);
     if (webPp !== null && (webPp.detectedLines.length > 0 || webPp.text.length > 0)) {
       return webPp;
     }

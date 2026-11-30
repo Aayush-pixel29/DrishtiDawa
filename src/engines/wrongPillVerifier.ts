@@ -78,7 +78,8 @@ export async function verifyHeldStripAgainstTarget(
   canvas: HTMLCanvasElement,
   target: PrescriptionItem,
   allPrescriptions: PrescriptionItem[],
-  lang: SupportedLanguage = 'en-IN'
+  lang: SupportedLanguage = 'en-IN',
+  hd = false
 ): Promise<HeldStripVerificationResult> {
   const w = canvas.width || 1280;
   const h = canvas.height || 720;
@@ -103,7 +104,7 @@ export async function verifyHeldStripAgainstTarget(
   }
 
   const [ocrRes, liveVisual] = await Promise.all([
-    readLabel(canvas, bright),
+    readLabel(canvas, bright, hd),
     Promise.resolve(extractVisualSignatureFromCanvas(canvas)),
   ]);
 
@@ -192,10 +193,10 @@ export async function verifyHeldStripAgainstTarget(
       detectedLines: ocrRes.detectedLines,
       verdictSpeech:
         lang === 'hi-IN'
-          ? 'पत्ते के छोटे अक्षर साफ़ नहीं दिखे। मैं अंदाज़े से नहीं बताऊँगी — कृपया पत्ते का लिखा हुआ हिस्सा रोशनी में सीधा दिखाकर दोबारा "चेक" करें।'
+          ? 'पत्ते पर दवा या कंपनी का नाम साफ़ नहीं दिखा। कृपया पूरे पत्ते का साफ़ व्यू दिखाएं या HD Photo अपलोड करके दोबारा "चेक" करें।'
           : lang === 'mr-IN'
-          ? 'पाकिटावरील छोटे अक्षरे नीट दिसली नाहीत. मी अंदाजाने सांगणार नाही — कृपया लिहिलेली बाजू उजेडात सरळ धरून पुन्हा "चेक" करा.'
-          : 'I could not read the printed name clearly. I will never guess — please hold the printed side steady in good light and tap Check Strip again.',
+          ? 'पाकिटावर औषधाचे किंवा कंपनीचे नाव स्पष्ट दिसले नाही. कृपया पूर्ण पाकीट दाखवा किंवा HD Photo अपलोड करून पुन्हा "चेक" करा.'
+          : 'I could not see the medicine or company name clearly on this strip. Please show the full package view or upload an HD photo, then say Check again.',
     };
   }
 
@@ -205,7 +206,7 @@ export async function verifyHeldStripAgainstTarget(
       ? `${firstSalt.name}${firstSalt.strength ? ` ${firstSalt.strength}` : ''} (a different strength)`
       : identification.brandName ||
         firstSalt?.name ||
-        liveVisual.visualSignature.dominantColorLabel;
+        'a different medicine';
 
     const otherMed =
       allPrescriptions.find((p) => {

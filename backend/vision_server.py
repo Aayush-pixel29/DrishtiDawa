@@ -65,7 +65,7 @@ ocr_engine = RapidOCR(
     cls_thresh=0.80,
     cls_model_path=None,
     det_limit_type="max",
-    det_limit_side_len=920,
+    det_limit_side_len=1120,
     det_model_path=None,
     rec_batch_num=3,
     rec_model_path=None,
@@ -107,18 +107,16 @@ PHARMA_SIGNAL_RE = re.compile(
 
 
 def run_fast_multiorientation_ppocr(
-    img: np.ndarray, fast_mode: bool = False, include_annotated: bool = False
+    img: np.ndarray, fast_mode: bool = False, include_annotated: bool = False, hd_mode: bool = False
 ) -> Dict[str, Any]:
     """
     Ultra-fast, high-accuracy PP-OCRv4 reader:
-    - Downscales longest edge to 640px (fast peek) or 840px (full scan) + RapidOCR det_limit_type="max"
-      so ONNX never hidden-upscales to 1312x736 (cuts inference latency from 12.6s down to ~2.7-3.5s!).
-    - Primary passes: 0° + 90° CW (with use_angle_cls=True so 180°-inverted text from 270° strips is auto-flipped).
-    - Conditional 270° CCW pass runs ONLY if 0° + 90° CW did not yield strong pharmaceutical evidence.
+    - Uses 920px for live webcam frames and 1120px when hd_mode=True (uploaded/HD photos).
+    - Scans 0°, 90° CW, 270° CCW, and conditional 180° upside-down pass.
     """
     t0 = time.perf_counter()
     h, w = img.shape[:2]
-    max_dim = 640 if fast_mode else 920
+    max_dim = 640 if fast_mode else (1120 if hd_mode else 920)
     max_side = max(h, w)
     if max_side > max_dim:
         scale = max_dim / max_side
@@ -390,10 +388,11 @@ def scan_strip(
     file: UploadFile = File(...),
     fast: bool = False,
     annotate: bool = False,
+    hd: bool = False,
 ):
     raw = file.file.read()
     img = decode_image(raw)
-    result = run_fast_multiorientation_ppocr(img, fast_mode=fast, include_annotated=annotate)
+    result = run_fast_multiorientation_ppocr(img, fast_mode=fast, include_annotated=annotate, hd_mode=hd)
     return JSONResponse(result)
 
 

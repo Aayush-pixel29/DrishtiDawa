@@ -89,17 +89,39 @@ const TAKEN_KEYWORDS = [
   'le li',
   'le liya',
   'leliya',
+  'le li hai',
   'kha li',
+  'kha li hai',
   'kha liya',
+  'khali',
+  'khali hai',
+  'khayi',
+  'khayi hai',
+  'khai',
+  'khai hai',
+  'khaya',
+  'dawa li',
+  'goli li',
+  'pi li',
   'taken',
   'took',
+  'took it',
+  'took my',
+  'had my',
+  'finished',
   'ghetli',
   'ghetla',
   'done',
   'swallowed',
   'खा ली',
+  'खा ली है',
+  'खाई',
+  'खा लिया',
+  'खाया',
   'ले ली',
+  'ले ली है',
   'ले लिया',
+  'पी ली',
   'घेतली',
 ];
 
@@ -142,9 +164,15 @@ const CHECK_TRIGGER_WORDS = [
   'again',
   'phir se',
   'dobara',
+  'sahi goli',
+  'check karo',
+  'scan karo',
   'चेक',
+  'चेक करो',
   'स्कैन',
+  'स्कैन करो',
   'देखो',
+  'सही गोली',
 ];
 
 const SNOOZE_KEYWORDS = [
@@ -434,32 +462,7 @@ export function parsePatientUtterance(
     };
   }
 
-  // 4. Check for explicit YES / NO
-  const tokens = clean.replace(/[^\p{L}\p{N}\s]/gu, ' ').split(/\s+/).filter(Boolean);
-  const yesMatch = bestFuzzyMatchAgainstList(clean, YES_KEYWORDS, 0.80);
-  const noMatch = bestFuzzyMatchAgainstList(clean, NO_KEYWORDS, 0.80);
-
-  if (noMatch.matched && (!bestMed || tokens.length <= 5)) {
-    return {
-      intent: 'NO',
-      matchedPrescription: bestMed,
-      matchedSymptom: null,
-      matchedKeywords: [noMatch.matched],
-      fuzzyScore: noMatch.score,
-    };
-  }
-
-  if (yesMatch.matched && (!bestMed || tokens.length <= 5)) {
-    return {
-      intent: 'YES',
-      matchedPrescription: bestMed || activeScheduledMed || null,
-      matchedSymptom: null,
-      matchedKeywords: [yesMatch.matched],
-      fuzzyScore: yesMatch.score,
-    };
-  }
-
-  // 5. "Table par konsi goli leni hai?" — speak the due strip. Camera check is a separate intent.
+  // 4. "Table par konsi goli leni hai?" or "Sahi goli check karo" MUST beat generic YES/NO words like "sahi" / "ok"!
   const whichTrigger = bestFuzzyMatchAgainstList(clean, WHICH_TRIGGER_WORDS, 0.74);
   const checkTrigger = bestFuzzyMatchAgainstList(clean, CHECK_TRIGGER_WORDS, 0.74);
   if (whichTrigger.matched && !checkTrigger.matched) {
@@ -485,6 +488,31 @@ export function parsePatientUtterance(
         ...(checkTrigger.matched ? [checkTrigger.matched] : []),
       ],
       fuzzyScore: Math.max(bestMedScore, checkTrigger.score || 0.86),
+    };
+  }
+
+  // 5. Check for standalone YES / NO
+  const tokens = clean.replace(/[^\p{L}\p{N}\s]/gu, ' ').split(/\s+/).filter(Boolean);
+  const yesMatch = bestFuzzyMatchAgainstList(clean, YES_KEYWORDS, 0.80);
+  const noMatch = bestFuzzyMatchAgainstList(clean, NO_KEYWORDS, 0.80);
+
+  if (noMatch.matched && (!bestMed || tokens.length <= 5)) {
+    return {
+      intent: 'NO',
+      matchedPrescription: bestMed,
+      matchedSymptom: null,
+      matchedKeywords: [noMatch.matched],
+      fuzzyScore: noMatch.score,
+    };
+  }
+
+  if (yesMatch.matched && (!bestMed || tokens.length <= 5)) {
+    return {
+      intent: 'YES',
+      matchedPrescription: bestMed || activeScheduledMed || null,
+      matchedSymptom: null,
+      matchedKeywords: [yesMatch.matched],
+      fuzzyScore: yesMatch.score,
     };
   }
 

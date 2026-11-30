@@ -81,15 +81,15 @@ export function nurseSay(
       case 'ASK_CONDITION':
         return `नमस्ते ${cg}! आपके ${pt} को क्या तकलीफ़ है—जैसे पैरालिसिस, स्ट्रोक, बीपी या शुगर?`;
       case 'ASK_CONTACT':
-        return `समझ गई ${cg}। अलर्ट के लिए अपना 10 अंकों का फ़ोन नंबर और जीमेल बताइए।`;
+        return `समझ गई ${cg}। व्हाट्सएप अलर्ट के लिए अपना 10 अंकों का मोबाइल नंबर बताइए।`;
       case 'ASK_SCAN_STRIP':
         return `कैमरा खुल गया है। दवा के पत्ते का लिखा हुआ हिस्सा बॉक्स में सीधा रखें—मैं खुद छोटे अक्षर पढ़कर बताऊँगी।`;
       case 'CONFIRM_PILL':
         return vars.medPurpose
           ? `मैंने पत्ता पढ़ा: यह ${vars.medName}${vars.medSalt ? ` (${vars.medSalt})` : ''} है, जो ${vars.medPurpose} के काम आती है। क्या यह सही है? "हाँ" बोलिए, दोबारा स्कैन के लिए "फिर से" बोलिए, या सही नाम बताइए।`
-          : vars.medName && !/strip|medicine/i.test(vars.medName)
+          : vars.medName && !/strip|medicine|not visible|नाम नहीं/i.test(vars.medName)
           ? `मैंने पत्ते पर ${vars.medName}${vars.medSalt ? ` (${vars.medSalt})` : ''} पढ़ा। क्या यह सही है? "हाँ" बोलिए, या दोबारा स्कैन करने के लिए "फिर से" बोलिए।`
-          : `मुझे ${vars.medColor} पट्टी पर छोटे अक्षर साफ़ नहीं दिखे। दोबारा स्कैन करने के लिए "फिर से" बोलिए, या दवा का नाम बोलिए।`;
+          : `इस पत्ते पर दवा या कंपनी का नाम साफ़ नहीं दिख रहा है। कृपया पूरे पत्ते का साफ़ व्यू दिखाएं, HD Photo अपलोड करें, या दवा का नाम बोलें।`;
       case 'ASK_NICKNAME':
         return `बढ़िया! ${pt} आसानी से पहचान सकें, इसके लिए इसे क्या आसान नाम या पहचान दें—जैसे "खाने से पहले वाली लाल पट्टी"?`;
       case 'ASK_DURATION':
@@ -116,11 +116,15 @@ export function nurseSay(
       case 'ASK_CONDITION':
         return `नमस्कार ${cg}! तुमच्या ${pt} ना कोणता त्रास आहे—पॅरॅलिसिस, स्ट्रोक की बीपी?`;
       case 'ASK_CONTACT':
-        return `समजलं ${cg}. अलर्टसाठी तुमचा १० अंकी फोन नंबर आणि जीमेल सांगा.`;
+        return `समजलं ${cg}. व्हॉट्सॲप अलर्टसाठी तुमचा १० अंकी मोबाईल नंबर सांगा.`;
       case 'ASK_SCAN_STRIP':
         return `कॅमेरा चालू आहे. औषधाच्या पाकिटाची अक्षरे बॉक्समध्ये सरळ धरा—मी स्वतः वाचून सांगते.`;
       case 'CONFIRM_PILL':
-        return `मी वाचलं: हे ${vars.medName} आहे (${vars.medPurpose || 'उपचारासाठी'}). हे बरोबर आहे का? "हो" बोला, किंवा पुन्हा स्कॅन करण्यासाठी "पुन्हा" बोला.`;
+        return vars.medPurpose
+          ? `मी वाचलं: हे ${vars.medName} आहे (${vars.medPurpose}). हे बरोबर आहे का? "हो" बोला, किंवा पुन्हा स्कॅन करण्यासाठी "पुन्हा" बोला.`
+          : vars.medName && !/strip|medicine|not visible|नाम नहीं/i.test(vars.medName)
+          ? `मी पाकिटावर ${vars.medName} वाचलं. हे बरोबर आहे का? "हो" बोला किंवा पुन्हा स्कॅन करा.`
+          : `या पाकिटावर औषधाचे किंवा कंपनीचे नाव स्पष्ट दिसत नाही. कृपया पूर्ण पाकीट दाखवा, HD Photo अपलोड करा, किंवा नाव बोला.`;
       case 'ASK_NICKNAME':
         return `${pt} ना लक्षात राहण्यासाठी याला काय सोपं नाव द्यायचं—उदा. "जेवणाआधीची लाल पट्टी"?`;
       case 'ASK_DURATION':
@@ -146,15 +150,15 @@ export function nurseSay(
     case 'ASK_CONDITION':
       return `Hi ${cg}! What health conditions is your ${pt.toLowerCase()} managing—like paralysis, stroke, BP, or diabetes?`;
     case 'ASK_CONTACT':
-      return `Got it, ${cg}. Please say your 10-digit phone number and Gmail for alerts.`;
+      return `Got it, ${cg}. Please say your 10-digit mobile number for WhatsApp alerts.`;
     case 'ASK_SCAN_STRIP':
       return `Camera is open. Hold the printed back of the strip steady ~20 cm from the camera—it will read the tiny print automatically.`;
     case 'CONFIRM_PILL':
       return vars.medPurpose
         ? `I read ${vars.medName}${vars.medSalt ? ` (${vars.medSalt})` : ''}, used for ${vars.medPurpose}. Is this correct? Say "Yes", say "Retry" to scan again, or say the right medicine name.`
-        : vars.medName && !/strip|medicine/i.test(vars.medName)
+        : vars.medName && !/strip|medicine|not visible/i.test(vars.medName)
         ? `I read ${vars.medName}${vars.medSalt ? ` (${vars.medSalt})` : ''} on the strip. Is this correct? Say "Yes", say "Retry" to scan again, or tell me its name.`
-        : `I could not read the tiny print clearly on this ${vars.medColor} strip. Say "Retry" to scan again in better light, or tell me its name.`;
+        : `I could not see the medicine or company name clearly on this strip. Please show the full package view, upload an HD photo, or tell me its name.`;
     case 'ASK_NICKNAME':
       return `Great! What simple nickname should I tell your ${pt.toLowerCase()}—like "before-lunch red strip" or "afternoon blue tablet"?`;
     case 'ASK_DURATION':

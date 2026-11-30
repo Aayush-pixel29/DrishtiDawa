@@ -510,7 +510,7 @@ export default function App() {
 
   // Camera + Voice Simultaneous Enrollment: uses fresh PP-OCRv4 full-res read + annotated bounding boxes!
   const runCameraFirstEnrollScan = useCallback(
-    async (spokenHint = '', canvasOverride?: HTMLCanvasElement) => {
+    async (spokenHint = '', canvasOverride?: HTMLCanvasElement, isHd = false) => {
       if (isScanningRef.current) return;
       isScanningRef.current = true;
       setIsScanning(true);
@@ -540,7 +540,7 @@ export default function App() {
         setOcrEvidenceNote('PP-OCRv4 reading tiny print...');
 
         const [ocrRes, visual] = await Promise.all([
-          readLabel(frame.canvas, frame.brightness),
+          readLabel(frame.canvas, frame.brightness, isHd),
           Promise.resolve(extractVisualSignatureFromCanvas(frame.canvas)),
         ]);
 
@@ -557,7 +557,7 @@ export default function App() {
           id.brandName ||
           id.salts[0]?.name ||
           (spokenHint ? fallbackParsed?.name : '') ||
-          `${visual.stripLabel} Medicine`;
+          'Medicine name not visible';
         const resolvedDosage =
           id.salts[0]?.strength || (spokenHint ? fallbackParsed?.dosage : '') || '';
         const resolvedSalts = id.salts
@@ -717,7 +717,7 @@ export default function App() {
 
   // Verify medicine held in front of Elder's camera OR explain ANY unknown strip
   const verifyMedicineInCamera = useCallback(
-    async (explainAnyUnknown = false, canvasOverride?: HTMLCanvasElement) => {
+    async (explainAnyUnknown = false, canvasOverride?: HTMLCanvasElement, isHd = false) => {
       if (isScanningRef.current) return;
       isScanningRef.current = true;
       setIsScanning(true);
@@ -747,7 +747,7 @@ export default function App() {
         const lang = langRef.current;
 
         if (explainAnyUnknown || !target) {
-          const ocrRes = await readLabel(frame.canvas, frame.brightness);
+          const ocrRes = await readLabel(frame.canvas, frame.brightness, isHd);
           if (ocrRes.annotatedImage) setAnnotatedPreview(ocrRes.annotatedImage);
           setDetectedOcrLines(ocrRes.detectedLines || []);
           let id = identifyFromLabel(ocrRes.text, '', ocrRes.trustedWords);
@@ -759,8 +759,8 @@ export default function App() {
             setStatusBannerTone('ALERT');
             await say(
               lang === 'hi-IN'
-                ? 'पत्ते के छोटे अक्षर साफ़ नहीं दिखे। कृपया रोशनी में कैमरे से 20 सेमी दूर सीधा रखकर "फिर से" बोलें।'
-                : 'I could not read the tiny print clearly. Hold the printed side ~20 cm from the camera in good light and say Retry.',
+                ? 'पत्ते पर दवा या कंपनी का नाम साफ़ नहीं दिखा। कृपया पूरे पत्ते का साफ़ व्यू दिखाएं या HD Photo अपलोड करके दोबारा "चेक" बोलें।'
+                : 'I could not see the medicine or company name clearly on this strip. Please show the full package view or upload an HD photo, then say Retry.',
               lang
             );
             return;
@@ -770,7 +770,7 @@ export default function App() {
           return;
         }
 
-        const verdict = await verifyHeldStripAgainstTarget(frame.canvas, target, meds, lang);
+        const verdict = await verifyHeldStripAgainstTarget(frame.canvas, target, meds, lang, isHd);
         if (verdict.annotatedImage) setAnnotatedPreview(verdict.annotatedImage);
         if (verdict.detectedLines) setDetectedOcrLines(verdict.detectedLines);
         setLastConfidence(verdict.confidence);
@@ -827,9 +827,9 @@ export default function App() {
         canvas.height = Math.round(natH * scale);
         canvas.getContext('2d')?.drawImage(img, 0, 0, canvas.width, canvas.height);
         if (mode === 'ENROLL') {
-          void runCameraFirstEnrollScan('', canvas);
+          void runCameraFirstEnrollScan('', canvas, true);
         } else {
-          void verifyMedicineInCamera(false, canvas);
+          void verifyMedicineInCamera(false, canvas, true);
         }
       };
       img.onerror = () => URL.revokeObjectURL(url);
@@ -928,7 +928,7 @@ export default function App() {
           return;
         }
         setStage('SETUP_CONDITION');
-        voiceEngine.setPatienceMs(1600);
+        voiceEngine.setPatienceMs(950);
         await say(
           nurseSay(detectedLang, 'ASK_CONDITION', {
             caregiverName: parsed.caregiverName,
@@ -968,7 +968,7 @@ export default function App() {
           return;
         }
         setStage('SETUP_CONTACT');
-        voiceEngine.setPatienceMs(1950);
+        voiceEngine.setPatienceMs(1250);
         await say(
           nurseSay(detectedLang, 'ASK_CONTACT', {
             caregiverName: p.caregiverName,
@@ -985,26 +985,24 @@ export default function App() {
         const validNewPhone = contact.phone && contact.phone.replace(/\D/g, '').length >= 10
           ? contact.formattedPhone || contact.phone
           : '';
-        const validNewEmail = contact.email && contact.email.includes('@') ? contact.email : '';
 
-        if (!validNewPhone && !validNewEmail) {
+        if (!validNewPhone) {
           setLiveCaption('');
           await say(
             detectedLang === 'hi-IN'
-              ? '10 अंकों का फ़ोन नंबर या जीमेल साफ़ सुनाई नहीं दिया। कृपया 10 अंक धीरे बोलें — या कीबोर्ड आइकन पर टाइप करें।'
+              ? '10 अंकों का व्हाट्सएप मोबाइल नंबर साफ़ सुनाई नहीं दिया। कृपया 10 अंक बोलें — या कीबोर्ड आइकन पर टाइप करें।'
               : detectedLang === 'mr-IN'
-              ? '१० अंकी फोन नंबर किंवा जीमेल नीट ऐकू आले नाही. कृपया १० अंक हळू बोला — किंवा कीबोर्डवर टाइप करा.'
-              : 'I did not catch a valid 10-digit phone number or Gmail. Please say the 10 digits slowly, or tap the keyboard icon.',
+              ? '१० अंकी व्हॉट्सॲप नंबर नीट ऐकू आला नाही. कृपया १० अंक बोला — किंवा कीबोर्डवर टाइप करा.'
+              : 'I did not catch your 10-digit WhatsApp mobile number clearly. Please say the 10 digits or tap the keyboard icon.',
             detectedLang
           );
           return;
         }
 
-        voiceEngine.setPatienceMs(1600);
+        voiceEngine.setPatienceMs(850);
         setProfile((prev) => ({
           ...prev,
-          caregiverPhone: validNewPhone || prev.caregiverPhone,
-          caregiverEmail: validNewEmail || prev.caregiverEmail,
+          caregiverPhone: validNewPhone,
         }));
         setLiveCaption('');
         if (singleEditRef.current) {
@@ -1031,11 +1029,12 @@ export default function App() {
         if (/^(wait|hold on|one second|ek minute|ruko|hmm|um|uh|hello|hi)$/i.test(lowerScan)) {
           return;
         }
-        // If user says "scan now" / "scan" / "dekho" / "check", pass empty spokenHint so OCR brand wins cleanly!
+        // If user says "scan now" / "scan" / "scan karo" / "dekho" / "check" (or ASR hears "can now"), pass empty spokenHint so OCR brand wins!
+        const wordCount = lowerScan.split(/\s+/).filter(Boolean).length;
         const isPureScanCommand =
-          /^(scan now|scan|scan it|check|check now|capture|ready|dekho|skan|स्कैन|स्कैन करो|बघा)$/i.test(
-            lowerScan
-          );
+          wordCount <= 4 &&
+          (/\b(scan|skan|check|capture|ready|dekho|can now|karo|bagha)\b/i.test(lowerScan) ||
+            /(स्कैन|देखो|चेक|बघा)/.test(text));
         await runCameraFirstEnrollScan(isPureScanCommand ? '' : text);
         return;
       }
@@ -1508,7 +1507,7 @@ export default function App() {
   const handleStartFreshSetup = async () => {
     voiceEngine.unlockAudio();
     void bedsidePresence.requestMotionPermission();
-    voiceEngine.setPatienceMs(1550);
+    voiceEngine.setPatienceMs(850);
     voiceEngine.stopListening();
     window.speechSynthesis?.cancel();
     localStorage.removeItem(STORAGE_PROFILE);
