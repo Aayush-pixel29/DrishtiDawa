@@ -323,8 +323,16 @@ export class VoiceEngine {
   }
 
   public playAttentionChime(rounds = 3): void {
+    this.clearChimeTimers();
     for (let r = 0; r < rounds; r++) {
-      setTimeout(() => this.playChime(true), r * 850);
+      const tid = setTimeout(() => this.playChime(true), r * 850);
+      this.chimeTimers.push(tid);
+    }
+  }
+
+  private clearChimeTimers() {
+    while (this.chimeTimers.length) {
+      clearTimeout(this.chimeTimers.pop()!);
     }
   }
 
@@ -339,6 +347,11 @@ export class VoiceEngine {
 
   private tryStartRecognition(attempt: number) {
     if (!this.recognition || this.isListening || this.isSpeaking || !this.shouldKeepListening) return;
+    if (attempt >= 5) {
+      this.shouldKeepListening = false;
+      this.onStatusCallback?.('IDLE', 'Mic paused — tap Mic or use Type mode');
+      return;
+    }
     try {
       this.recognition.lang = this.language;
       this.recognition.start();
@@ -360,9 +373,11 @@ export class VoiceEngine {
    */
   private speechToken = 0;
   private chimeCtx: AudioContext | null = null;
+  private chimeTimers: ReturnType<typeof setTimeout>[] = [];
   private sharedAudioEl: HTMLAudioElement | null = null;
   private activeTtsAudio: HTMLAudioElement | null = null;
   private activeTtsObjectUrl: string | null = null;
+  private activeSpeakResolve: (() => void) | null = null;
   private neuralTtsAvailable: boolean | null = null;
 
   private probeNeuralTtsOnce() {
@@ -415,10 +430,16 @@ export class VoiceEngine {
       }
       this.activeTtsObjectUrl = null;
     }
+    if (this.activeSpeakResolve) {
+      const done = this.activeSpeakResolve;
+      this.activeSpeakResolve = null;
+      done();
+    }
   }
 
   public interruptAndListen() {
     this.speechToken++;
+    this.clearChimeTimers();
     this.unlockAudio();
     this.stopActiveTtsAudio();
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
@@ -433,6 +454,7 @@ export class VoiceEngine {
 
   public stopListening() {
     this.speechToken++;
+    this.clearChimeTimers();
     this.stopActiveTtsAudio();
     this.shouldKeepListening = false;
     this.isSpeaking = false;
@@ -526,6 +548,9 @@ export class VoiceEngine {
       const finish = () => {
         if (resolved) return;
         resolved = true;
+        if (this.activeSpeakResolve === finish) {
+          this.activeSpeakResolve = null;
+        }
         this.stopActiveTtsAudio();
         if (token !== this.speechToken) {
           resolve();
@@ -554,6 +579,7 @@ export class VoiceEngine {
         }
         resolve();
       };
+      this.activeSpeakResolve = finish;
 
       let fallbackStarted = false;
       const speakWithBrowserFallback = (sync = false) => {
@@ -590,9 +616,10 @@ export class VoiceEngine {
           utterance.onerror = finish;
           window.speechSynthesis.speak(utterance);
 
-          // Chrome desktop/Android 15s speechSynthesis silence bug keep-alive
+          // Chrome desktop 15s speechSynthesis silence bug keep-alive (skip on Android Chrome where pause/resume stutters)
+          const isAndroid = /Android/i.test(navigator.userAgent);
           this.clearTtsKeepAlive();
-          if (!IS_IOS) {
+          if (!IS_IOS && !isAndroid) {
             this.ttsKeepAliveTimer = setInterval(() => {
               if (resolved || token !== this.speechToken) {
                 this.clearTtsKeepAlive();
@@ -680,12 +707,20 @@ export class VoiceEngine {
           const audio = this.sharedAudioEl || new Audio();
           audio.src = url;
           this.activeTtsAudio = audio;
-          audio.onended = finish;
+          const audioWatchdog = setTimeout(() => {
+            if (!resolved && token === this.speechToken) finish();
+          }, Math.max(14000, spokenText.length * 140));
+          audio.onended = () => {
+            clearTimeout(audioWatchdog);
+            finish();
+          };
           audio.onerror = () => {
+            clearTimeout(audioWatchdog);
             this.stopActiveTtsAudio();
             speakWithBrowserFallback(false);
           };
           audio.play().catch(() => {
+            clearTimeout(audioWatchdog);
             this.stopActiveTtsAudio();
             speakWithBrowserFallback(false);
           });

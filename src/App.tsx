@@ -18,6 +18,9 @@ import {
   RefreshCw,
   ClipboardList,
   Sliders,
+  Sparkles,
+  Copy,
+  X,
 } from 'lucide-react';
 import { PrescriptionItem } from './data/prescriptions';
 import {
@@ -32,7 +35,6 @@ import {
   readLabel,
   brightnessScore,
   inspectLiveFrameQuality,
-  peekLiveStripText,
 } from './engines/ocrEngine';
 import {
   identifyFromLabel,
@@ -48,7 +50,13 @@ import {
 import { bedsidePresence } from './engines/bedsidePresence';
 import { verifyHeldStripAgainstTarget } from './engines/wrongPillVerifier';
 import { renderSampleTabletopToCanvas } from './engines/visionScanner';
-import { startMedicineScheduler, snoozeMedicineReminder } from './engines/scheduler';
+import {
+  startMedicineScheduler,
+  snoozeMedicineReminder,
+  resetStaleDailyDoses,
+  clearMedicineSnooze,
+  localDayKey,
+} from './engines/scheduler';
 import {
   parseCaregiverTeachSpeech,
   extractVisualSignatureFromCanvas,
@@ -80,6 +88,7 @@ import {
   saveCareSessionToDb,
   deleteCareSessionFromDb,
   dispatchLiveMobilePush,
+  decodeCarePlanShareHash,
 } from './engines/careDatabase';
 
 function parseTimeMinutes(timeStr: string): number {
@@ -130,7 +139,16 @@ export default function App() {
   const [singleSectionEdit, setSingleSectionEdit] = useState<boolean>(false);
   const [nurseLang, setNurseLang] = useState<SupportedLanguage>('en-IN');
   const [voiceState, setVoiceState] = useState<'IDLE' | 'LISTENING' | 'SPEAKING'>('IDLE');
+  const [voiceNote, setVoiceNote] = useState<string>('');
   const [liveCaption, setLiveCaption] = useState<string>('');
+  const [isInAppWebView] = useState<boolean>(() => {
+    if (typeof navigator === 'undefined') return false;
+    return /FBAN|FBAV|Instagram|LinkedInApp|WhatsApp|Twitter|Line|MicroMessenger|\bwv\b/i.test(
+      navigator.userAgent
+    );
+  });
+  const [showWebViewBanner, setShowWebViewBanner] = useState<boolean>(isInAppWebView);
+  const [urlCopied, setUrlCopied] = useState<boolean>(false);
   const [aiMessage, setAiMessage] = useState<string>(
     'Tap Start Fresh to begin your voice-guided Home Nurse setup.'
   );
@@ -153,7 +171,10 @@ export default function App() {
   const [prescriptions, setPrescriptions] = useState<PrescriptionItem[]>(() => {
     try {
       const saved = localStorage.getItem(STORAGE_MEDS);
-      if (saved) return JSON.parse(saved) as PrescriptionItem[];
+      if (saved) {
+        const parsed = JSON.parse(saved) as PrescriptionItem[];
+        return resetStaleDailyDoses(parsed).meds;
+      }
     } catch {
       // ignore
     }
@@ -192,7 +213,6 @@ export default function App() {
   const [detectedOcrLines, setDetectedOcrLines] = useState<Array<{ text: string; confidence: number }>>([]);
   const [isScanning, setIsScanning] = useState<boolean>(false);
   const [lastConfidence, setLastConfidence] = useState<number>(0.94);
-  const [sampleDataUrl, setSampleDataUrl] = useState<string>('');
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -210,8 +230,35 @@ export default function App() {
   const isScanningRef = useRef<boolean>(false);
   const livePeekTextRef = useRef<string>('');
 
+  // Defer ~13MB ONNX warmup until user enters Setup/Companion (keeps initial landing fast for mobile visitors)
   useEffect(() => {
-    void warmUpOcr().catch(() => { });
+    if (stage !== 'WELCOME') {
+      void warmUpOcr().catch(() => {});
+    }
+  }, [stage]);
+
+  // Zero-Server Care-Plan Transfer Link (#import=...) — solves iOS Safari <-> Home Screen PWA isolation
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.location.hash.includes('import=')) return;
+    const imported = decodeCarePlanShareHash(window.location.hash);
+    if (!imported) return;
+    const importedId = `sess-${Date.now()}`;
+    try {
+      localStorage.setItem('drishti_active_session_id', importedId);
+      window.history.replaceState(null, '', window.location.pathname + window.location.search);
+    } catch {
+      // ignore
+    }
+    const freshMeds = resetStaleDailyDoses(imported.prescriptions).meds;
+    setSessionId(importedId);
+    setProfile(imported.profile);
+    setPrescriptions(freshMeds);
+    setActiveMedId(freshMeds[0]?.id || '');
+    setActiveTab(freshMeds.length > 0 ? 'COMPANION' : 'CARE_PLAN');
+    setStage(freshMeds.length > 0 ? 'PATIENT_HOME' : 'SCAN_SHOW_STRIP');
+    setAiMessage(
+      `Imported ${imported.profile.patientRelation}'s care plan (${freshMeds.length} med${freshMeds.length === 1 ? '' : 's'}). Tap Check Strip or Mic to start.`
+    );
   }, []);
 
   useEffect(() => {
@@ -338,7 +385,11 @@ export default function App() {
       const run = (async () => {
         if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
           setCameraReady(false);
-          setCameraError('Open on http://localhost:3000 or HTTPS — or use Upload Photo below');
+          setCameraError(
+            isInAppWebView
+              ? 'In-app browser blocked live camera — tap Open in Safari/Chrome, or use Upload / Sample Demo below'
+              : 'Camera blocked here — open in Safari/Chrome over HTTPS, or use Upload Photo below'
+          );
           return;
         }
 
@@ -372,9 +423,19 @@ export default function App() {
             audio: false,
           };
           try {
-            stream = await navigator.mediaDevices.getUserMedia(primaryConstraints);
+            stream = await Promise.race([
+              navigator.mediaDevices.getUserMedia(primaryConstraints),
+              new Promise<never>((_, reject) =>
+                setTimeout(() => reject(Object.assign(new Error('Camera timeout'), { name: 'TimeoutError' })), 5000)
+              ),
+            ]);
           } catch {
-            stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+            stream = await Promise.race([
+              navigator.mediaDevices.getUserMedia({ video: true, audio: false }),
+              new Promise<never>((_, reject) =>
+                setTimeout(() => reject(Object.assign(new Error('Camera timeout'), { name: 'TimeoutError' })), 5000)
+              ),
+            ]);
           }
 
           if (epoch !== cameraEpochRef.current) {
@@ -450,10 +511,10 @@ export default function App() {
   useEffect(() => {
     if (needsCamera) {
       void ensureCameraOpen();
-    } else if (stage === 'WELCOME') {
+    } else {
       stopCameraTracks();
     }
-  }, [needsCamera, stage, ensureCameraOpen, stopCameraTracks]);
+  }, [needsCamera, ensureCameraOpen, stopCameraTracks]);
 
   useEffect(() => {
     return () => {
@@ -507,6 +568,7 @@ export default function App() {
       const alertObj: WhatsAppAlertMessage = {
         id: `al-${Date.now()}`,
         timestamp: now,
+        isoTimestamp: new Date().toISOString(),
         severity,
         title,
         body,
@@ -745,12 +807,15 @@ export default function App() {
               canvas: canvasOverride,
               brightness: brightnessScore(canvasOverride, canvasOverride.width, canvasOverride.height),
             }
-          : await grabBestFrame(true);
+          : await grabBestFrame(false);
         if (!frame) {
           const msg =
             langRef.current === 'hi-IN'
               ? 'कैमरा चालू नहीं है। कृपया Retry Camera, HD Photo या Upload दबाएं।'
+              : langRef.current === 'mr-IN'
+              ? 'कॅमेरा चालू नाही. कृपया Retry Camera, HD Photo किंवा Upload दाबा.'
               : 'Camera is not active. Tap Retry Camera, HD Photo, or Upload Photo.';
+          setStatusBannerTone('ALERT');
           await say(msg, langRef.current);
           return;
         }
@@ -772,6 +837,8 @@ export default function App() {
             await say(
               lang === 'hi-IN'
                 ? 'पत्ते पर दवा या कंपनी का नाम साफ़ नहीं दिखा। कृपया पूरे पत्ते का साफ़ व्यू दिखाएं या HD Photo अपलोड करके दोबारा "चेक" बोलें।'
+                : lang === 'mr-IN'
+                ? 'पाकिटावर औषधाचे किंवा कंपनीचे नाव स्पष्ट दिसले नाही. कृपया पूर्ण पाकीट दाखवा किंवा HD Photo अपलोड करा.'
                 : 'I could not see the medicine or company name clearly on this strip. Please show the full package view or upload an HD photo, then say Retry.',
               lang
             );
@@ -844,8 +911,31 @@ export default function App() {
           void verifyMedicineInCamera(false, canvas, true);
         }
       };
-      img.onerror = () => URL.revokeObjectURL(url);
+      img.onerror = () => {
+        URL.revokeObjectURL(url);
+        setCameraError('Could not open that photo format — please choose a JPEG/PNG image or retake.');
+      };
       img.src = url;
+    },
+    [runCameraFirstEnrollScan, verifyMedicineInCamera]
+  );
+
+  // Instant 1-tap Sample Strip Demo (lets visitors without a pill strip test the real OCR + safety pipeline)
+  const handleTrySampleStripDemo = useCallback(
+    async (mode: 'ENROLL' | 'VERIFY') => {
+      voiceEngine.unlockAudio();
+      void bedsidePresence.requestMotionPermission();
+      const canvas = canvasRef.current || document.createElement('canvas');
+      renderSampleTabletopToCanvas(canvas, false, 'BLUE_LEFT_2PM');
+      if (mode === 'ENROLL') {
+        setActiveTab('SETUP');
+        setStage('SCAN_SHOW_STRIP');
+        await runCameraFirstEnrollScan('', canvas, false);
+      } else {
+        setActiveTab('COMPANION');
+        setStage('PATIENT_HOME');
+        await verifyMedicineInCamera(false, canvas, false);
+      }
     },
     [runCameraFirstEnrollScan, verifyMedicineInCamera]
   );
@@ -993,12 +1083,34 @@ export default function App() {
       }
 
       if (currentStage === 'SETUP_CONTACT') {
+        const lowerSkip = text.toLowerCase().trim();
+        if (/^(skip|demo|later|no|none|skip it|rehne do)$/i.test(lowerSkip)) {
+          voiceEngine.setPatienceMs(1150);
+          setLiveCaption('');
+          if (singleEditRef.current) {
+            setSingleSectionEdit(false);
+            setActiveTab('CARE_PLAN');
+            setStage('PATIENT_HOME');
+            await say('Skipped contact update.', detectedLang, false);
+            return;
+          }
+          setStage('SCAN_SHOW_STRIP');
+          await say(
+            nurseSay(detectedLang, 'ASK_SCAN_STRIP', {
+              caregiverName: p.caregiverName,
+              patientRelation: p.patientRelation,
+            }),
+            detectedLang
+          );
+          return;
+        }
+
         const contact = parseContactSpeech(text, p.caregiverName);
         const validNewPhone = contact.phone && contact.phone.replace(/\D/g, '').length >= 10
           ? contact.formattedPhone || contact.phone
           : '';
 
-        if (!validNewPhone) {
+        if (!validNewPhone && !contact.email) {
           setLiveCaption('');
           await say(
             detectedLang === 'hi-IN'
@@ -1014,7 +1126,8 @@ export default function App() {
         voiceEngine.setPatienceMs(1150);
         setProfile((prev) => ({
           ...prev,
-          caregiverPhone: validNewPhone,
+          caregiverPhone: validNewPhone || prev.caregiverPhone,
+          caregiverEmail: contact.email || prev.caregiverEmail,
         }));
         setLiveCaption('');
         if (singleEditRef.current) {
@@ -1056,7 +1169,8 @@ export default function App() {
         setLiveCaption('');
 
         if (
-          /\b(retry|again|rescan|re-scan|dobara|phir se|galat|wrong|nahi|no|nako)\b/i.test(lower) &&
+          (/\b(retry|again|rescan|re-scan|dobara|phir se|galat|wrong|nahi|no|nako)\b/i.test(lower) ||
+            /(नहीं|नही|नको|गलत|फिर से|दोबारा)/.test(text)) &&
           lower.split(/\s+/).length <= 4
         ) {
           await handleRetryEnrollScan();
@@ -1298,13 +1412,16 @@ export default function App() {
         if (parsed.intent === 'TAKEN_WITH_SYMPTOM' && currentTarget) {
           const med = parsed.matchedPrescription || currentTarget;
           const marked = passesZeroGuessSafety(confidence);
+          const todayDay = localDayKey(new Date());
           if (marked) {
+            clearMedicineSnooze(med.id);
             setPrescriptions((prev) =>
               prev.map((m) =>
                 m.id === med.id
                   ? {
                     ...m,
                     status: 'TAKEN',
+                    lastTakenDayKey: todayDay,
                     daysCompleted: Math.min(m.courseDays || 7, (m.daysCompleted || 0) + 1),
                   }
                   : m
@@ -1384,11 +1501,14 @@ export default function App() {
           }
           pendingConfirmRef.current = null;
           const med = parsed.matchedPrescription || currentTarget;
+          const todayDay = localDayKey(new Date());
+          clearMedicineSnooze(med.id);
           const updatedMeds = prescriptionsRef.current.map((m) =>
             m.id === med.id
               ? {
                   ...m,
                   status: 'TAKEN' as const,
+                  lastTakenDayKey: todayDay,
                   daysCompleted: Math.min(m.courseDays || 7, (m.daysCompleted || 0) + 1),
                 }
               : m
@@ -1465,9 +1585,19 @@ export default function App() {
         void processUserUtterance(p.transcript, p.confidence);
       }
     });
-    voiceEngine.onStatusChange((st) => {
+    voiceEngine.onStatusChange((st, note) => {
       setVoiceState(st);
+      if (note) {
+        setVoiceNote(note);
+        if (/unavailable|blocked|unreachable|no microphone/i.test(note)) {
+          setShowTypeInput(true);
+        }
+      }
     });
+    if (!voiceEngine.isWebSpeechSupported()) {
+      setVoiceNote('Voice mic unavailable in this browser — type below or open in Chrome/Safari');
+      setShowTypeInput(true);
+    }
   }, [processUserUtterance]);
 
   useEffect(() => {
@@ -1525,7 +1655,13 @@ export default function App() {
     window.speechSynthesis?.cancel();
     localStorage.removeItem(STORAGE_PROFILE);
     localStorage.removeItem(STORAGE_MEDS);
-    setSessionId(`sess-${Date.now()}`);
+    const freshId = `sess-${Date.now()}`;
+    try {
+      localStorage.setItem('drishti_active_session_id', freshId);
+    } catch {
+      // ignore
+    }
+    setSessionId(freshId);
     setProfile(EMPTY_PROFILE);
     setPrescriptions([]);
     setPendingMedDraft(null);
@@ -1541,11 +1677,17 @@ export default function App() {
   const handleLoadSavedSession = async (sess: StoredCareSession) => {
     voiceEngine.unlockAudio();
     void bedsidePresence.requestMotionPermission();
+    try {
+      localStorage.setItem('drishti_active_session_id', sess.id);
+    } catch {
+      // ignore
+    }
+    const freshMeds = resetStaleDailyDoses(sess.prescriptions).meds;
     setSessionId(sess.id);
     setProfile(sess.profile);
-    setPrescriptions(sess.prescriptions);
+    setPrescriptions(freshMeds);
     setAlerts(sess.alerts || []);
-    setActiveMedId(sess.prescriptions[0]?.id || '');
+    setActiveMedId(freshMeds[0]?.id || '');
     setActiveTab('COMPANION');
     setStage('PATIENT_HOME');
     await say(
@@ -1637,7 +1779,36 @@ export default function App() {
 
   return (
     <div className="min-h-[100dvh] bg-slate-950 text-white flex items-center justify-center sm:p-4">
-      <div className="w-full sm:max-w-[420px] min-h-[100dvh] sm:min-h-[820px] sm:max-h-[880px] bg-slate-900 sm:rounded-[40px] sm:border-[6px] sm:border-slate-800 shadow-2xl flex flex-col overflow-hidden relative">
+      <div className="w-full sm:max-w-[420px] h-[100dvh] sm:h-auto sm:min-h-[820px] sm:max-h-[880px] bg-slate-900 sm:rounded-[40px] sm:border-[6px] sm:border-slate-800 shadow-2xl flex flex-col overflow-hidden relative">
+        {showWebViewBanner && (
+          <div className="bg-amber-400 text-slate-950 px-3 py-2 text-[11px] font-bold flex items-center justify-between gap-2 shrink-0">
+            <span className="leading-tight">
+              In-app browser detected — tap <strong>⋯ → Open in Safari/Chrome</strong> for live Camera &amp; Mic.
+            </span>
+            <div className="flex items-center gap-1 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  navigator.clipboard?.writeText(window.location.href).catch(() => {});
+                  setUrlCopied(true);
+                  setTimeout(() => setUrlCopied(false), 2000);
+                }}
+                className="px-2 py-1 rounded bg-slate-950 text-amber-300 text-[10px] font-black flex items-center gap-1"
+              >
+                <Copy className="w-3 h-3" />
+                <span>{urlCopied ? 'Copied' : 'Copy Link'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowWebViewBanner(false)}
+                className="p-1 rounded hover:bg-amber-500"
+                aria-label="Dismiss browser notice"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+        )}
         {/* Top Header */}
         <header className="px-4 pt-[max(1rem,env(safe-area-inset-top))] pb-3 flex items-center justify-between border-b border-slate-800/80 bg-slate-900/95 gap-2">
           <div className="flex items-center gap-2 min-w-0">
@@ -1731,7 +1902,7 @@ export default function App() {
         <canvas ref={canvasRef} className="hidden" />
 
         {/* ==================== MAIN SCREEN BODY ==================== */}
-        <main className="flex-1 flex flex-col justify-between p-4 overflow-y-auto gap-3">
+        <main className="flex-1 flex flex-col justify-between p-4 pb-[max(1rem,env(safe-area-inset-bottom))] overflow-y-auto gap-3">
           {/* ---------- 0. PLAIN WELL-ARRANGED WELCOME SCREEN ---------- */}
           {stage === 'WELCOME' && (
             <AnimatedWelcome
@@ -1745,6 +1916,8 @@ export default function App() {
               onLoadSession={(sess) => void handleLoadSavedSession(sess)}
               onDeleteSession={(id) => void handleDeleteSavedSession(id)}
               onTestVisionFirst={() => {
+                voiceEngine.unlockAudio();
+                void bedsidePresence.requestMotionPermission();
                 setActiveTab('SETUP');
                 setStage('SCAN_SHOW_STRIP');
                 void say(
@@ -1755,6 +1928,7 @@ export default function App() {
                   nurseLang
                 );
               }}
+              onTrySampleDemo={() => void handleTrySampleStripDemo('ENROLL')}
             />
           )}
 
@@ -1838,10 +2012,10 @@ export default function App() {
                       <span className="text-slate-400 flex items-center gap-1.5">
                         <UserCheck className="w-3.5 h-3.5 text-amber-400" /> Setup by
                       </span>
-                      <span className="font-bold text-white">
+                      <span className="font-bold text-white text-right max-w-[190px] truncate">
                         {profile.caregiverName
                           ? `${profile.caregiverName} → ${profile.patientRelation}`
-                          : 'Listening…'}
+                          : voiceNote || 'Listening…'}
                       </span>
                     </div>
                     <div className="flex items-center justify-between border-t border-slate-800/80 pt-2">
@@ -1891,8 +2065,20 @@ export default function App() {
                     </div>
 
                     <p className="text-xs text-center font-semibold text-emerald-300 min-h-[18px]">
-                      {liveCaption ? `“${liveCaption}”` : 'Speak in Hindi, English, or Marathi…'}
+                      {liveCaption
+                        ? `“${liveCaption}”`
+                        : voiceNote || 'Speak in Hindi, English, or Marathi…'}
                     </p>
+
+                    {stage === 'SETUP_CONTACT' && (
+                      <button
+                        type="button"
+                        onClick={() => void processUserUtterance('skip', 0.99)}
+                        className="px-3 py-1 rounded-full bg-slate-800 border border-slate-700 text-slate-300 hover:text-white font-bold text-[11px]"
+                      >
+                        Skip Contact for Quick Demo →
+                      </button>
+                    )}
 
                     {liveCaption && (
                       <button
@@ -1911,7 +2097,7 @@ export default function App() {
                           value={typedText}
                           onChange={(e) => setTypedText(e.target.value)}
                           placeholder="Type your answer…"
-                          className="flex-1 bg-slate-950 border border-amber-400/50 rounded-xl px-3 py-2 text-xs text-white focus:outline-none"
+                          className="flex-1 bg-slate-950 border border-amber-400/50 rounded-xl px-3 py-2 text-base text-white focus:outline-none"
                         />
                         <button
                           type="submit"
@@ -1996,6 +2182,14 @@ export default function App() {
                                   }}
                                 />
                               </label>
+                              <button
+                                type="button"
+                                onClick={() => void handleTrySampleStripDemo('ENROLL')}
+                                className="px-2.5 py-1.5 rounded-full bg-amber-400/20 text-amber-200 border border-amber-400/40 font-black text-xs flex items-center gap-1"
+                              >
+                                <Sparkles className="w-3 h-3" />
+                                <span>Sample Strip</span>
+                              </button>
                             </div>
                           </div>
                         )}
@@ -2015,10 +2209,10 @@ export default function App() {
                             }`}
                           >
                             {isScanning
-                              ? 'PP-OCRv4 Reading Tiny Print…'
+                              ? 'Reading Strip Text…'
                               : stage === 'SCAN_SHOW_STRIP'
                               ? focusCoachText
-                              : 'PP-OCRv4 Captured ✓'}
+                              : 'Strip Text Captured ✓'}
                           </span>
                         </div>
 
@@ -2213,7 +2407,7 @@ export default function App() {
                       </div>
 
                       <p className="text-[11px] text-emerald-300 font-semibold text-center min-h-[16px]">
-                        {liveCaption ? `“${liveCaption}”` : 'Speak naturally or use quick buttons above…'}
+                        {liveCaption ? `“${liveCaption}”` : voiceNote || 'Speak naturally or use quick buttons above…'}
                       </p>
 
                       {showTypeInput && (
@@ -2223,7 +2417,7 @@ export default function App() {
                             value={typedText}
                             onChange={(e) => setTypedText(e.target.value)}
                             placeholder="Type pill name, nickname, duration, or time…"
-                            className="flex-1 bg-slate-950 border border-amber-400/50 rounded-xl px-3 py-1.5 text-xs text-white focus:outline-none"
+                            className="flex-1 bg-slate-950 border border-amber-400/50 rounded-xl px-3 py-1.5 text-base text-white focus:outline-none"
                           />
                           <button
                             type="submit"
@@ -2269,14 +2463,14 @@ export default function App() {
                     : 'Show Any Medicine Strip'}
                 </h2>
                 <div className="flex items-start justify-between gap-2 mt-1">
-                  <p className="text-xs font-bold opacity-95 leading-snug flex-1">{aiMessage}</p>
+                  <p className="text-sm font-bold opacity-95 leading-snug flex-1">{aiMessage}</p>
                   <button
                     type="button"
                     onClick={() => {
                       voiceEngine.unlockAudio();
                       voiceEngine.repeatLastSpoken();
                     }}
-                    className="shrink-0 px-2 py-1 rounded-lg bg-slate-950/30 border border-white/20 text-[10px] font-black"
+                    className="shrink-0 px-2.5 py-1.5 rounded-lg bg-slate-950/85 text-white border border-white/25 text-[11px] font-black"
                     title="Replay nurse voice"
                   >
                     🔊 Replay
@@ -2343,6 +2537,14 @@ export default function App() {
                           }}
                         />
                       </label>
+                      <button
+                        type="button"
+                        onClick={() => void handleTrySampleStripDemo('VERIFY')}
+                        className="px-2.5 py-1.5 rounded-full bg-amber-400/20 text-amber-200 border border-amber-400/40 font-black text-xs flex items-center gap-1"
+                      >
+                        <Sparkles className="w-3 h-3" />
+                        <span>Sample Strip</span>
+                      </button>
                     </div>
                   </div>
                 )}
@@ -2357,62 +2559,69 @@ export default function App() {
                   </button>
                 )}
 
-                <div className="absolute bottom-2 inset-x-2.5 flex items-center justify-between gap-1">
-                  <button
-                    type="button"
-                    onClick={() => void verifyMedicineInCamera(false)}
-                    className="px-2 py-1 rounded-full bg-emerald-400 text-slate-950 text-[10px] font-black flex items-center gap-1"
-                  >
-                    <RefreshCw className={`w-3 h-3 ${isScanning ? 'animate-spin' : ''}`} />
-                    <span>{isScanning ? 'Reading…' : 'Verify'}</span>
-                  </button>
-                  <label className="px-2 py-1 rounded-full bg-slate-950/90 text-sky-300 border border-sky-400/40 text-[10px] font-black cursor-pointer">
-                    📸 HD
-                    <input
-                      type="file"
-                      accept="image/*"
-                      capture="environment"
-                      className="hidden"
-                      onChange={(e) => {
-                        handleUploadStripPhoto(e.target.files?.[0] || null, 'VERIFY');
-                        e.target.value = '';
-                      }}
-                    />
-                  </label>
-                  <label className="px-2 py-1 rounded-full bg-slate-950/90 text-emerald-300 border border-emerald-400/40 text-[10px] font-black cursor-pointer">
-                    Upload
-                    <input
-                      type="file"
-                      accept="image/*"
-                      className="hidden"
-                      onChange={(e) => {
-                        handleUploadStripPhoto(e.target.files?.[0] || null, 'VERIFY');
-                        e.target.value = '';
-                      }}
-                    />
-                  </label>
-                  <button
-                    type="button"
-                    onClick={() => void verifyMedicineInCamera(true)}
-                    className="px-2 py-1 rounded-full bg-slate-950/85 text-amber-300 border border-amber-400/40 text-[10px] font-black"
-                  >
-                    Identify?
-                  </button>
-                </div>
+                {(cameraReady || Boolean(annotatedPreview)) && (
+                  <div className="absolute bottom-2 inset-x-2.5 flex items-center justify-between gap-1">
+                    <label className="px-2.5 py-1.5 rounded-full bg-slate-950/90 text-sky-300 border border-sky-400/40 text-[10px] font-black cursor-pointer">
+                      📸 HD
+                      <input
+                        type="file"
+                        accept="image/*"
+                        capture="environment"
+                        className="hidden"
+                        onChange={(e) => {
+                          handleUploadStripPhoto(e.target.files?.[0] || null, 'VERIFY');
+                          e.target.value = '';
+                        }}
+                      />
+                    </label>
+                    <label className="px-2.5 py-1.5 rounded-full bg-slate-950/90 text-emerald-300 border border-emerald-400/40 text-[10px] font-black cursor-pointer">
+                      Upload
+                      <input
+                        type="file"
+                        accept="image/*"
+                        className="hidden"
+                        onChange={(e) => {
+                          handleUploadStripPhoto(e.target.files?.[0] || null, 'VERIFY');
+                          e.target.value = '';
+                        }}
+                      />
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => void verifyMedicineInCamera(true)}
+                      className="px-2.5 py-1.5 rounded-full bg-slate-950/85 text-amber-300 border border-amber-400/40 text-[10px] font-black"
+                    >
+                      Identify?
+                    </button>
+                  </div>
+                )}
               </div>
 
-              {/* Thumb-Friendly Primary Check Strip Button + Flip Camera */}
-              <button
-                type="button"
-                onClick={() => {
-                  voiceEngine.unlockAudio();
-                  void verifyMedicineInCamera(false);
-                }}
-                className="w-full py-2.5 rounded-2xl bg-emerald-400 hover:bg-emerald-300 text-slate-950 font-black text-xs flex items-center justify-center gap-1.5 shadow"
-              >
-                <ScanLine className="w-4 h-4" />
-                <span>{isScanning ? 'Reading Strip…' : 'Check Strip'}</span>
-              </button>
+              {/* Thumb-Friendly Primary Check Strip + I Took It Buttons */}
+              <div className="grid grid-cols-5 gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    voiceEngine.unlockAudio();
+                    void verifyMedicineInCamera(false);
+                  }}
+                  className="col-span-3 py-3 rounded-2xl bg-emerald-400 hover:bg-emerald-300 text-slate-950 font-black text-xs flex items-center justify-center gap-1.5 shadow"
+                >
+                  <ScanLine className="w-4 h-4" />
+                  <span>{isScanning ? 'Reading Strip…' : 'Check Strip'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    voiceEngine.unlockAudio();
+                    void processUserUtterance('I took it', 0.99);
+                  }}
+                  className="col-span-2 py-3 rounded-2xl bg-sky-400 hover:bg-sky-300 text-slate-950 font-black text-xs flex items-center justify-center gap-1 shadow"
+                >
+                  <CheckCircle2 className="w-4 h-4" />
+                  <span>I Took It</span>
+                </button>
+              </div>
 
               <div className="flex items-center justify-between gap-2 text-[10px] font-black">
                 <button
@@ -2454,6 +2663,14 @@ export default function App() {
                   >
                     ▶ Simulate wake-up
                   </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleTrySampleStripDemo('VERIFY')}
+                    className="px-2.5 py-1 rounded-full bg-sky-400 text-slate-950 flex items-center gap-1"
+                  >
+                    <Sparkles className="w-3 h-3" />
+                    <span>Test Sample Strip</span>
+                  </button>
                 </div>
               )}
 
@@ -2473,7 +2690,7 @@ export default function App() {
                   </div>
                   <div className="flex items-center justify-between gap-2 pt-0.5">
                     <span className="text-[10px] text-emerald-300 font-semibold">
-                      Live Push Dispatched • {profile.caregiverPhone || 'Caregiver'}
+                      Live Push &amp; Alert Ready • {profile.caregiverPhone || 'Caregiver'}
                     </span>
                     {alerts[0].whatsappDeepLink && (
                       <a
@@ -2495,12 +2712,12 @@ export default function App() {
                     <button
                       type="button"
                       onClick={handleOrbTap}
-                      className={`w-9 h-9 rounded-full shrink-0 flex items-center justify-center ${voiceState === 'LISTENING'
+                      className={`w-12 h-12 rounded-full shrink-0 flex items-center justify-center ${voiceState === 'LISTENING'
                         ? 'bg-emerald-500 text-slate-950 animate-pulse'
                         : 'bg-amber-400/20 text-amber-300'
                         }`}
                     >
-                      <Mic className="w-4 h-4" />
+                      <Mic className="w-5 h-5" />
                     </button>
                     <div className="min-w-0">
                       <div className="text-xs font-black text-white">
@@ -2513,16 +2730,16 @@ export default function App() {
                       <div className="text-[11px] text-emerald-300 truncate">
                         {liveCaption
                           ? `“${liveCaption}”`
-                          : 'Say "which pill", "check", "I took it", or "snooze"'}
+                          : voiceNote || 'Say "which pill", "check", "I took it", or "snooze"'}
                       </div>
                     </div>
                   </div>
                   <button
                     type="button"
                     onClick={() => setShowTypeInput((p) => !p)}
-                    className="p-2 rounded-xl bg-slate-900 text-slate-300 hover:text-amber-300 border border-slate-800 shrink-0"
+                    className="p-2.5 rounded-xl bg-slate-900 text-slate-300 hover:text-amber-300 border border-slate-800 shrink-0"
                   >
-                    <Keyboard className="w-4 h-4" />
+                    <Keyboard className="w-5 h-5" />
                   </button>
                 </div>
 
@@ -2533,7 +2750,7 @@ export default function App() {
                       value={typedText}
                       onChange={(e) => setTypedText(e.target.value)}
                       placeholder='Type "Check", "Retry", or "Goli le liya"…'
-                      className="flex-1 bg-slate-950 border border-amber-400/50 rounded-xl px-3 py-1.5 text-xs text-white focus:outline-none"
+                      className="flex-1 bg-slate-950 border border-amber-400/50 rounded-xl px-3 py-1.5 text-base text-white focus:outline-none"
                     />
                     <button
                       type="submit"
@@ -2552,7 +2769,7 @@ export default function App() {
         {stage !== 'WELCOME' && (
           <nav
             aria-label="Primary 3-Tab Navigation"
-            className="grid grid-cols-3 border-t border-slate-800 bg-slate-950/95 px-2 py-2"
+            className="grid grid-cols-3 border-t border-slate-800 bg-slate-950/95 px-2 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))]"
           >
             <button
               type="button"
@@ -2563,7 +2780,7 @@ export default function App() {
                 setStage('PATIENT_HOME');
                 voiceEngine.startListening();
               }}
-              className={`flex flex-col items-center gap-0.5 py-1 rounded-xl text-[10px] font-black transition-colors ${activeTab === 'COMPANION' ? 'text-amber-400 bg-amber-400/10' : 'text-slate-400'
+              className={`min-h-[46px] flex flex-col items-center justify-center gap-0.5 py-1 rounded-xl text-[10px] font-black transition-colors ${activeTab === 'COMPANION' ? 'text-amber-400 bg-amber-400/10' : 'text-slate-400'
                 }`}
             >
               <Eye className="w-4 h-4" />
@@ -2578,7 +2795,7 @@ export default function App() {
                   setStage(profile.caregiverName ? 'SCAN_SHOW_STRIP' : 'SETUP_WHO');
                 }
               }}
-              className={`flex flex-col items-center gap-0.5 py-1 rounded-xl text-[10px] font-black transition-colors ${activeTab === 'SETUP' ? 'text-amber-400 bg-amber-400/10' : 'text-slate-400'
+              className={`min-h-[46px] flex flex-col items-center justify-center gap-0.5 py-1 rounded-xl text-[10px] font-black transition-colors ${activeTab === 'SETUP' ? 'text-amber-400 bg-amber-400/10' : 'text-slate-400'
                 }`}
             >
               <Sliders className="w-4 h-4" />
@@ -2588,7 +2805,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => setActiveTab('CARE_PLAN')}
-              className={`flex flex-col items-center gap-0.5 py-1 rounded-xl text-[10px] font-black transition-colors ${activeTab === 'CARE_PLAN' ? 'text-amber-400 bg-amber-400/10' : 'text-slate-400'
+              className={`min-h-[46px] flex flex-col items-center justify-center gap-0.5 py-1 rounded-xl text-[10px] font-black transition-colors ${activeTab === 'CARE_PLAN' ? 'text-amber-400 bg-amber-400/10' : 'text-slate-400'
                 }`}
             >
               <ClipboardList className="w-4 h-4" />

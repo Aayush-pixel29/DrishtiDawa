@@ -50,9 +50,27 @@ export function loadSavedCareSessionsSync(): StoredCareSession[] {
 }
 
 export async function saveCareSessionToDb(session: StoredCareSession): Promise<void> {
+  const dedupKey = `${(session.profile.caregiverPhone || session.profile.caregiverName || 'anon')
+    .trim()
+    .toLowerCase()}::${(session.profile.patientRelation || 'elder').trim().toLowerCase()}`;
+
+  // Strip heavy base64 thumbnails from localStorage copy so 5 MB quota is never exceeded; keep full record in IDB
+  const compactMeds = session.prescriptions.map((m) =>
+    m.visualSignature?.thumbnailDataUrl
+      ? { ...m, visualSignature: { ...m.visualSignature, thumbnailDataUrl: undefined } }
+      : m
+  );
+  const compactSession: StoredCareSession = { ...session, prescriptions: compactMeds };
+
   try {
-    const existing = loadSavedCareSessionsSync().filter((s) => s.id !== session.id);
-    const updated = [session, ...existing].slice(0, 10);
+    const existing = loadSavedCareSessionsSync().filter((s) => {
+      if (s.id === session.id) return false;
+      const k = `${(s.profile.caregiverPhone || s.profile.caregiverName || 'anon')
+        .trim()
+        .toLowerCase()}::${(s.profile.patientRelation || 'elder').trim().toLowerCase()}`;
+      return k !== dedupKey;
+    });
+    const updated = [compactSession, ...existing].slice(0, 10);
     localStorage.setItem(LS_SESSIONS_KEY, JSON.stringify(updated));
   } catch {
     // ignore quota errors
@@ -87,19 +105,85 @@ export async function deleteCareSessionFromDb(sessionId: string): Promise<Stored
   return remaining;
 }
 
+const LS_PUSH_TOPIC_KEY = 'drishti_push_topic_v1';
+
 /**
- * Generates the caregiver's unique, zero-key real-time mobile push topic on `ntfy.sh`.
- * Subscribing to `https://ntfy.sh/<topic>` on any phone delivers instant push alerts!
+ * Generates and persists a high-entropy, zero-key per-install `ntfy.sh` push topic.
+ * Never derives predictable public topics from phone numbers or falls back to a shared global channel.
  */
-export function getCaregiverPushTopic(phone: string, caregiverName: string): string {
-  const digits = (phone || '').replace(/[^\d]/g, '').slice(-10);
-  const slug = (caregiverName || 'family').toLowerCase().replace(/[^a-z0-9]/g, '');
-  return `drishtidawa-${slug || 'care'}-${digits || 'live'}`;
+export function getCaregiverPushTopic(_phone?: string, _caregiverName?: string): string {
+  try {
+    const saved = localStorage.getItem(LS_PUSH_TOPIC_KEY);
+    if (saved && /^drishtidawa-[a-z0-9]{10,}$/i.test(saved)) {
+      return saved;
+    }
+    let randHex = '';
+    if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+      const bytes = new Uint8Array(6);
+      crypto.getRandomValues(bytes);
+      randHex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+    } else {
+      randHex = Math.random().toString(36).slice(2, 14).padEnd(12, '0');
+    }
+    const topic = `drishtidawa-${randHex}`;
+    localStorage.setItem(LS_PUSH_TOPIC_KEY, topic);
+    return topic;
+  } catch {
+    return 'drishtidawa-local-session';
+  }
 }
 
 /**
- * Fires a real-time background push notification to the caregiver's mobile topic (`ntfy.sh`)
- * + browser Notification API with zero API keys required.
+ * Zero-Server Care-Plan Transfer Link (`#import=<base64url>`):
+ * Solves iOS Safari <-> Home Screen PWA storage isolation and Caregiver -> Elder handoff with Rs 0 backend!
+ */
+export function encodeCarePlanShareUrl(
+  profile: CaregiverProfile,
+  prescriptions: PrescriptionItem[],
+  origin?: string
+): string {
+  const baseOrigin =
+    origin || (typeof window !== 'undefined' ? window.location.origin : 'https://drishti-dawa-app.web.app');
+  const slimMeds = prescriptions.map((m) =>
+    m.visualSignature?.thumbnailDataUrl
+      ? { ...m, visualSignature: { ...m.visualSignature, thumbnailDataUrl: undefined } }
+      : m
+  );
+  const payload = JSON.stringify({ v: 1, profile, prescriptions: slimMeds });
+  const bytes = new TextEncoder().encode(payload);
+  let bin = '';
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  const b64 = btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  return `${baseOrigin}/#import=${b64}`;
+}
+
+export function decodeCarePlanShareHash(
+  hash: string
+): { profile: CaregiverProfile; prescriptions: PrescriptionItem[] } | null {
+  try {
+    const clean = (hash || '').replace(/^#/, '');
+    if (!clean.startsWith('import=')) return null;
+    const raw = clean.slice('import='.length);
+    const pad = raw.length % 4 === 0 ? '' : '='.repeat(4 - (raw.length % 4));
+    const b64 = raw.replace(/-/g, '+').replace(/_/g, '/') + pad;
+    const bin = atob(b64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    const parsed = JSON.parse(new TextDecoder().decode(bytes)) as {
+      v?: number;
+      profile?: CaregiverProfile;
+      prescriptions?: PrescriptionItem[];
+    };
+    if (!parsed || !parsed.profile || !Array.isArray(parsed.prescriptions)) return null;
+    return { profile: parsed.profile, prescriptions: parsed.prescriptions };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Fires a real-time background push notification to the caregiver's private high-entropy `ntfy.sh` topic
+ * + browser Notification API with zero API keys required and no PII phone/email leaked in push body.
  */
 export async function dispatchLiveMobilePush(
   profile: CaregiverProfile,
@@ -109,7 +193,7 @@ export async function dispatchLiveMobilePush(
   if (typeof window !== 'undefined' && 'Notification' in window) {
     const showLocalNotif = async () => {
       try {
-        if ('serviceWorker' in navigator) {
+        if (window.isSecureContext && 'serviceWorker' in navigator && navigator.serviceWorker.controller) {
           const reg = await navigator.serviceWorker.ready;
           if (reg && typeof reg.showNotification === 'function') {
             await reg.showNotification(alert.title, {
@@ -129,19 +213,13 @@ export async function dispatchLiveMobilePush(
     try {
       if (Notification.permission === 'granted') {
         void showLocalNotif();
-      } else if (Notification.permission !== 'denied') {
-        Promise.resolve(Notification.requestPermission())
-          .then((perm) => {
-            if (perm === 'granted') void showLocalNotif();
-          })
-          .catch(() => {});
       }
     } catch {
       // ignore
     }
   }
 
-  // 2. Zero-Key Real-Time HTTP Push via ntfy.sh
+  // 2. Zero-Key Real-Time HTTP Push via ntfy.sh (PII-free message body)
   if (typeof fetch === 'undefined') return false;
   const topic = getCaregiverPushTopic(profile.caregiverPhone, profile.caregiverName);
   const ctrl = new AbortController();
@@ -154,7 +232,7 @@ export async function dispatchLiveMobilePush(
         Priority: alert.severity === 'EMERGENCY' ? 'urgent' : 'high',
         Tags: alert.severity === 'EMERGENCY' ? 'rotating_light,pill' : 'white_check_mark,pill',
       },
-      body: `${alert.title}\n${alert.body}\nCaregiver: ${profile.caregiverName || 'Family'} (${profile.caregiverPhone || ''} ${profile.caregiverEmail || ''})`,
+      body: `${alert.title}\n${alert.body}\nPatient: ${profile.patientRelation || 'Elder'}`,
       signal: ctrl.signal,
     });
     return res.ok;

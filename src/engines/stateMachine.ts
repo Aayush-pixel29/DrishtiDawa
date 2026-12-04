@@ -27,6 +27,7 @@ export const ZERO_GUESS_CONFIDENCE_THRESHOLD = 0.70;
 export interface WhatsAppAlertMessage {
   id: string;
   timestamp: string;
+  isoTimestamp?: string;
   severity: 'SUCCESS' | 'WARNING' | 'EMERGENCY';
   title: string;
   patientQuote?: string;

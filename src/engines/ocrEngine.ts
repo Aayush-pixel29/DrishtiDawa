@@ -2,9 +2,11 @@ import { createWorker, PSM, type Worker } from 'tesseract.js';
 import * as ort from 'onnxruntime-web';
 import { PaddleOcrService, type FlattenedPaddleOcrResult, type RecognitionResult } from 'ppu-paddle-ocr/web';
 
-// Run single-threaded WASM inside the browser so SharedArrayBuffer/COOP headers are not required on Firebase Hosting
+// Run single-threaded WASM inside the browser using self-hosted /ort/ binaries
+// (avoids external cdn.jsdelivr.net fetches, works offline via SW, and avoids COOP headers on Firebase Hosting)
 if (typeof window !== 'undefined') {
   ort.env.wasm.numThreads = 1;
+  ort.env.wasm.wasmPaths = '/ort/';
 }
 
 /**
@@ -452,13 +454,16 @@ function enhanceFoilCanvasForPpOcr(src: HTMLCanvasElement, maxDim = 960): HTMLCa
     }
   }
   const range = Math.max(40, hi - lo);
-  // Soft S-curve glare clamp so shiny metallic blister reflections don't blow out colored ink
+  // Precomputed 256-entry S-curve + gamma 0.94 LUT avoids ~3M Math.pow calls on mobile CPUs
+  const lut = new Uint8Array(256);
+  for (let v = 0; v < 256; v++) {
+    const norm = Math.min(255, Math.max(0, Math.round(((v - lo) * 255) / range)));
+    lut[v] = norm > 242 ? 236 + ((norm - 242) >> 1) : Math.round(255 * Math.pow(norm / 255, 0.94));
+  }
   for (let i = 0; i < d.length; i += 4) {
-    for (let c = 0; c < 3; c++) {
-      const norm = Math.min(255, Math.max(0, ((d[i + c] - lo) * 255) / range));
-      // Gamma 0.92 lifts dark print contrast while clamping specular highlights >242
-      d[i + c] = norm > 242 ? 236 + ((norm - 242) >> 1) : Math.round(255 * Math.pow(norm / 255, 0.94));
-    }
+    d[i] = lut[d[i]];
+    d[i + 1] = lut[d[i + 1]];
+    d[i + 2] = lut[d[i + 2]];
   }
   ctx.putImageData(img, 0, 0);
   return out;
@@ -481,11 +486,12 @@ async function runInBrowserPpOcr360(src: HTMLCanvasElement, hd = false): Promise
   if (!svc) return null;
 
   const t0 = performance.now();
-  const baseEnhanced = enhanceFoilCanvasForPpOcr(src, hd ? 1280 : 960);
+  const isMobile = typeof navigator !== 'undefined' && /iPhone|iPad|iPod|Android/i.test(navigator.userAgent);
+  // Detection maxSideLength is 920; capping mobile at 920 saves WebKit RAM & avoids redundant downscaling
+  const targetDim = isMobile ? 920 : hd ? 1280 : 960;
+  const baseEnhanced = enhanceFoilCanvasForPpOcr(src, targetDim);
   const rotCanvases: Record<number, HTMLCanvasElement> = {
     0: baseEnhanced,
-    90: rotateCanvas(baseEnhanced, 90),
-    270: rotateCanvas(baseEnhanced, 270),
   };
 
   let bestRot = 0;
@@ -543,9 +549,20 @@ async function runInBrowserPpOcr360(src: HTMLCanvasElement, hd = false): Promise
     totalPharmaHits += pharmaHits;
 
     if (score > bestScore) {
+      const prevBest = bestRot;
       bestScore = score;
       bestRot = deg;
       bestResults = items;
+      // Release superseded rotated canvas memory on mobile (keep 0° baseEnhanced intact)
+      if (prevBest !== 0 && rotCanvases[prevBest]) {
+        rotCanvases[prevBest].width = 0;
+        rotCanvases[prevBest].height = 0;
+        delete rotCanvases[prevBest];
+      }
+    } else if (deg !== 0 && rotCanvases[deg]) {
+      rotCanvases[deg].width = 0;
+      rotCanvases[deg].height = 0;
+      delete rotCanvases[deg];
     }
 
     const hasBrandSuffix = rotItems.some((it) => BRAND_SUFFIX_RE.test(it.text));
@@ -619,6 +636,16 @@ async function runInBrowserPpOcr360(src: HTMLCanvasElement, hd = false): Promise
     }
   } catch {
     // ignore annotation error
+  } finally {
+    // Release remaining canvas GPU/RAM buffers
+    for (const [degKey, c] of Object.entries(rotCanvases)) {
+      if (Number(degKey) !== 0) {
+        c.width = 0;
+        c.height = 0;
+      }
+    }
+    baseEnhanced.width = 0;
+    baseEnhanced.height = 0;
   }
 
   const elapsedMs = Math.round(performance.now() - t0);
@@ -890,12 +917,13 @@ export async function readLabel(src: HTMLCanvasElement, brightness = 128, hd = f
     }
 
     // Tier 2: In-Browser 360° PP-OCRv4 ONNX WebAssembly Engine (runs on Firebase Static Hosting, iPhone, Android, Laptop!)
+    // Only fall back to Tier-3 Tesseract if WASM failed to initialize (webPp === null), NOT on blank frames!
     const webPp = await runInBrowserPpOcr360(src, hd);
-    if (webPp !== null && (webPp.detectedLines.length > 0 || webPp.text.length > 0)) {
+    if (webPp !== null) {
       return webPp;
     }
 
-    // Tier 3: Emergency Browser Tesseract.js Fallback (works even if Tier-2 WASM returns 0 lines)
+    // Tier 3: Emergency Browser Tesseract.js Fallback (only if Tier-2 WASM is unavailable)
     let worker: Worker | null = null;
     try {
       worker = await getTesseractWorker();

@@ -11,3 +11,4 @@ vision-lab/
 promo-video/
 __pycache__/
 *.pyc
+public/ort/

@@ -29,6 +29,7 @@ export interface PrescriptionItem {
   courseDays?: number; // e.g., 3, 7, 10, 30
   daysCompleted?: number;
   pillsRemaining?: number;
+  lastTakenDayKey?: string;
   aliases: string[];
   ocrKeywords: string[];
   spokenHintHiEn: string;

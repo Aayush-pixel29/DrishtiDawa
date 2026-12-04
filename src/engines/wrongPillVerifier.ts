@@ -31,6 +31,8 @@ const TOKEN_STOPWORDS = new Set([
   'STORE', 'PLACE', 'DRY', 'PROTECTED', 'LIGHT', 'MOISTURE', 'KEEP', 'OUT', 'REACH',
   'CHILDREN', 'DOSAGE', 'DIRECTED', 'PHYSICIAN', 'INDIA', 'MADE', 'MARKETED', 'MFG',
   'EXP', 'BATCH', 'MRP', 'INCL', 'ALL', 'TAXES', 'PER', 'TABS', 'CAPS', 'PVT', 'LTD',
+  'USP', 'IP', 'BP', 'HYDROCHLORIDE', 'BESYLATE', 'EXCIPIENTS', 'CIPLA', 'PHARMA',
+  'UNCOATED', 'GASTRO', 'RESISTANT', 'ENTERIC', 'IPCA', 'LIMITED',
 ]);
 
 function extractCompareTokens(text: string): Set<string> {
@@ -99,6 +101,8 @@ export async function verifyHeldStripAgainstTarget(
       verdictSpeech:
         lang === 'hi-IN'
           ? 'कैमरा बहुत अंधेरा है। कृपया रोशनी में पत्ता सीधा रखकर दोबारा "चेक" बोलें।'
+          : lang === 'mr-IN'
+          ? 'कॅमेरा खूप अंधारात आहे. कृपया प्रकाशात पाकीट सरळ धरून पुन्हा "चेक" बोला.'
           : 'The camera image is too dark to read safely. Please hold the strip under light and say Check again.',
     };
   }
@@ -123,6 +127,8 @@ export async function verifyHeldStripAgainstTarget(
       verdictSpeech:
         lang === 'hi-IN'
           ? 'कैमरा थोड़ा धुंधला है, छोटे अक्षर नहीं पढ़ पा रही। कृपया पत्ता सीधा पकड़कर दोबारा "चेक" बोलें।'
+          : lang === 'mr-IN'
+          ? 'कॅमेरा थोडा अस्पष्ट आहे, लहान अक्षरे वाचता येत नाहीत. कृपया पाकीट स्थिर धरून पुन्हा "चेक" बोला.'
           : 'The camera image is too blurry to read the small print safely. Please hold the strip steady and say Check again.',
     };
   }
@@ -227,6 +233,8 @@ export async function verifyHeldStripAgainstTarget(
     const speech =
       lang === 'hi-IN'
         ? `रुकिए! यह गोली मत लीजिए। यह आपकी ${targetHint} नहीं है—यह ${detectedLabel} लग रही है। कृपया सही पत्ता दिखाकर दोबारा "चेक" बोलिए।`
+        : lang === 'mr-IN'
+        ? `थांबा! ही गोळी घेऊ नका. ही तुमची ${targetHint} नाही — ही ${detectedLabel} दिसत आहे. कृपया योग्य पाकीट दाखवून पुन्हा "चेक" बोला.`
         : `STOP! Do not take this tablet. This is NOT your scheduled ${targetHint}. It looks like ${detectedLabel}. Please pick up the right strip and say Check again.`;
 
     return {
@@ -248,6 +256,8 @@ export async function verifyHeldStripAgainstTarget(
   const speech =
     lang === 'hi-IN'
       ? `बिल्कुल सही! यह ${target.name} ${target.dosage} (${target.stripLabel}) है। ${truthDesc ? truthDesc + ' ' : ''}${target.doseInstruction || 'पानी के साथ 1 गोली ले सकते हैं।'} लेने के बाद बताइएगा, या कोई तकलीफ़ हो तो तुरंत बोलिएगा।`
+      : lang === 'mr-IN'
+      ? `बरोबर! हे ${target.name} ${target.dosage} (${target.stripLabel}) आहे. ${truthDesc ? truthDesc + ' ' : ''}${target.doseInstruction || 'पाण्यासोबत १ गोळी घेऊ शकता.'} घेतल्यानंतर सांगा, किंवा काही त्रास वाटल्यास लगेच सांगा.`
       : `Verified! Yes, this is ${target.name} ${target.dosage} (${target.stripLabel}). ${truthDesc ? truthDesc + ' ' : ''}${target.doseInstruction || 'You can take 1 tablet now with water.'} Tell me after taking it, or if you feel any discomfort.`;
 
   return {

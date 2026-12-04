@@ -70,6 +70,15 @@ export const SYMPTOM_KEYWORDS: string[] = [
   'चक्कर',
   'घबराहट',
   'दर्द',
+  'उल्टी',
+  'सांस',
+  'सीने',
+  'बेचैनी',
+  'कमज़ोरी',
+  'दुखतंय',
+  'गरगरतंय',
+  'मळमळतंय',
+  'धाप',
   'अच्छा नहीं',
   'ठीक नहीं',
   'तबीयत खराब',
@@ -116,8 +125,6 @@ const TAKEN_KEYWORDS = [
   'kha li',
   'kha li hai',
   'kha liya',
-  'khali',
-  'khali hai',
   'khayi',
   'khayi hai',
   'khai',
@@ -332,11 +339,12 @@ function bestFuzzyMatchAgainstList(
 // ---------------------------------------------------------------------------
 const NEGATION_TOKENS = new Set([
   'not', 'never', 'no', "n't", 'havent', "haven't", 'hasnt', "hasn't", 'didnt', "didn't", 'dont', "don't",
-  'nahi', 'nahin', 'nahee', 'nai', 'nako', 'na', 'mat', 'nahi.', 'नहीं', 'नही', 'नको',
+  'nahi', 'nahin', 'nahee', 'nai', 'nako', 'na', 'mat', 'nahi.', 'नहीं', 'नही', 'नको', 'नाही', 'मत',
 ]);
 const FUTURE_OR_QUESTION_TOKENS = new Set([
   'will', 'shall', 'should', 'did', 'later', 'yet', 'which', 'what', 'when', 'konsi', 'kaunsi', 'kaun', 'kya', 'konti',
-  'kuthli', 'kay', 'baad', 'nantar', 'कौन', 'कौनसी', 'क्या', 'कोणती', 'काय',
+  'kuthli', 'kay', 'baad', 'nantar', 'khani', 'leni', 'ghyaychi', 'lenge', 'khayenge',
+  'कौन', 'कौनसी', 'क्या', 'कोणती', 'काय', 'खानी', 'लेनी', 'घ्यायची',
 ]);
 const tokenize = (text: string): string[] =>
   normalizeIndicForParsing(text.toLowerCase())
@@ -356,13 +364,25 @@ function phraseStartIndexes(tokens: string[], phrase: string, thr = 0.8): number
 /** True when the utterance is a question, a future/hypothetical, or a negation adjacent to the "taken" phrase. */
 function takenClaimIsBlocked(utterance: string, matchedKeyword: string): { blocked: boolean; negated: boolean } {
   const tokens = tokenize(utterance);
+  const tokenSet = new Set(tokens);
+  // "khali" (empty stomach / empty strip) fuzzy-matches "khai" (ate) — block unless explicit dose-taken verb exists
+  if (
+    (tokenSet.has('khali') || tokenSet.has('खाली')) &&
+    !['li', 'liya', 'leliya', 'khayi', 'khaya', 'ghetli', 'ghetla', 'took', 'taken', 'swallowed'].some((w) =>
+      tokenSet.has(w)
+    )
+  ) {
+    return { blocked: true, negated: false };
+  }
   const asQuestion = /\?\s*$/.test(utterance.trim()) || tokens.some((t) => FUTURE_OR_QUESTION_TOKENS.has(t));
   const starts = phraseStartIndexes(tokens, matchedKeyword, 0.75);
   const len = matchedKeyword.split(/\s+/).length;
   let negated = false;
   for (const i of starts) {
-    for (let k = Math.max(0, i - 3); k < i; k++) if (NEGATION_TOKENS.has(tokens[k])) negated = true;
-    if (NEGATION_TOKENS.has(tokens[i + len])) negated = true; // "ghetli nahi", "le li nahi"
+    for (let k = Math.max(0, i - 4); k < i; k++) if (NEGATION_TOKENS.has(tokens[k])) negated = true;
+    for (let k = i + len; k <= Math.min(tokens.length - 1, i + len + 1); k++) {
+      if (NEGATION_TOKENS.has(tokens[k])) negated = true; // "ghetli nahi", "khayi hi nahi"
+    }
   }
   return { blocked: asQuestion || negated, negated };
 }
@@ -391,7 +411,13 @@ function symptomIsGenuine(utterance: string, matchedKeyword: string): boolean {
   const exact = tokens.map((t, i) => (t === kw ? i : -1)).filter((i) => i >= 0);
   const starts = kw.length <= 5 ? exact : phraseStartIndexes(tokens, kw, 0.8);
   if (!starts.length) return false;
-  if (INHERENT_DISTRESS_PHRASES.has(kw)) return true;
+  if (INHERENT_DISTRESS_PHRASES.has(kw)) {
+    // Do not escalate app/camera/photo complaints like "scanner theek nahi hai" as medical emergencies
+    if (/\b(scanner|camera|photo|image|app|screen|phone|mic|audio|strip|patti)\b/i.test(utterance)) {
+      return false;
+    }
+    return true;
+  }
   const len = kw.split(/\s+/).length;
   return starts.some((i) => {
     const before = tokens.slice(Math.max(0, i - 2), i);
@@ -480,9 +506,11 @@ export function parsePatientUtterance(
     };
   }
 
-  // 3. Check if elderly patient asks to repeat louder ("Sunai nahi diya, phir se bolo")
+  // 3. Check if patient asks to repeat louder ("Sunai nahi diya, phir se bolo")
+  // UNLESS explicit scan/check words are present ("dobara check karo" -> scan, not repeat!)
   const repeatMatch = bestFuzzyMatchAgainstList(clean, REPEAT_KEYWORDS, 0.78);
-  if (repeatMatch.matched) {
+  const explicitScanWords = /\b(check|scan|verify|dekho|rescan|cheque)\b|चेक|स्कैन|जांच|देखो/i.test(clean);
+  if (repeatMatch.matched && !explicitScanWords) {
     return {
       intent: 'REPEAT_LOUDER',
       matchedPrescription: activeScheduledMed || null,

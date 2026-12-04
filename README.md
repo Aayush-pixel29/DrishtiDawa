@@ -8,6 +8,11 @@
 
 **Live Deployed PWA (iOS · Android · Desktop):** **https://drishti-dawa-app.web.app**
 
+> **Test on Your Phone in 45 Seconds (No Indian Pill Strip Needed):**
+> 1. Open **https://drishti-dawa-app.web.app** in **Safari (iPhone)** or **Chrome (Android)** *(if clicked inside LinkedIn/WhatsApp/Instagram, tap `⋯ → Open in Safari/Chrome` so live camera & mic work)*.
+> 2. Tap **Test Camera Strip Scanner** to scan any real blister strip on your desk (`0°/90°/270°/180°` + `📸 HD`), **OR** tap **Try Instant Sample Strip Demo** to run the full 360° PP-OCRv4 + voice verification pipeline with no physical pill needed.
+> 3. Confirm the pill, set `"1 week"` / `"2 PM"`, then open **Companion** and tap **Check Strip** or say *"I feel discomfort"* / *"मुझे अच्छा नहीं लग रहा"* to test wrong-pill prevention & urgent `ntfy.sh` + WhatsApp alerts.
+
 DrishtiDawa enables families to enroll prescriptions once by voice and camera, and empowers elderly, post-stroke, or tremor patients to verify blister strips hands-free in **English (`en-IN`)**, **Hindi/Hinglish (`hi-IN`)**, and **Marathi (`mr-IN`)**.
 
 ---

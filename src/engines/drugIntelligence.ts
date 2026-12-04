@@ -828,17 +828,45 @@ export function identifyFromLabel(
   };
 }
 
+function parseUnitNormalizedStrengths(s: string | null | undefined): number[] {
+  const text = (s || '').toLowerCase();
+  const matches = Array.from(text.matchAll(/(\d+(?:\.\d+)?)\s*(mcg|µg|ug|mg|g|ml|iu)?/gi));
+  const vals: number[] = [];
+  for (const m of matches) {
+    const raw = parseFloat(m[1]);
+    if (!Number.isFinite(raw) || raw <= 0) continue;
+    const unit = (m[2] || 'mg').toLowerCase();
+    if (unit === 'mcg' || unit === 'µg' || unit === 'ug') {
+      vals.push(raw / 1000);
+    } else if (unit === 'g') {
+      vals.push(raw * 1000);
+    } else {
+      vals.push(raw);
+    }
+  }
+  return vals;
+}
+
 /**
- * True when the strip clearly shows a DIFFERENT strength of a single-salt medicine than the prescription
- * (e.g. Amlodipine 10 mg held while 5 mg is prescribed). Conservative: only judges single-salt, single-number cases.
+ * True when the strip clearly shows a DIFFERENT strength of the same single- or multi-salt medicine
+ * than the prescription (e.g. Amlodipine 10 mg vs 5 mg, Levothyroxine 50 mg vs 50 mcg,
+ * or Metformin 500 mg + Glimepiride 2 mg vs 500 mg + 1 mg).
  */
 export function strengthConflict(targetDosage: string, salts: Array<{ strength: string | null }>): boolean {
-  if (salts.length !== 1) return false;
-  const nums = (s: string | null | undefined) => (s || '').match(/\d+(?:\.\d+)?/g)?.map(Number) ?? [];
-  const want = nums(targetDosage);
-  const got = nums(salts[0].strength);
-  if (want.length !== 1 || got.length !== 1) return false;
-  return Math.abs(want[0] - got[0]) > 1e-9;
+  const want = parseUnitNormalizedStrengths(targetDosage);
+  const gotAll = salts.flatMap((s) => parseUnitNormalizedStrengths(s.strength));
+  if (!want.length || !gotAll.length) return false;
+  if (want.length === 1 && gotAll.length === 1) {
+    return Math.abs(want[0] - gotAll[0]) > 1e-6;
+  }
+  if (want.length === gotAll.length) {
+    return want.some((w, idx) => Math.abs(w - gotAll[idx]) > 1e-6);
+  }
+  // If combination prescription has one parsed target strength and held strip has multiple, compare primary salt
+  if (want.length === 1 && gotAll.length >= 2) {
+    return !gotAll.some((g) => Math.abs(g - want[0]) <= 1e-6);
+  }
+  return false;
 }
 
 /** True when two identifications share at least one active ingredient or the same brand. */
@@ -846,6 +874,9 @@ export function isSameMedicine(
   a: { brandName?: string | null; saltNames?: string[] },
   b: { brandName?: string | null; saltNames?: string[] }
 ): 'SAME' | 'DIFFERENT' | 'UNKNOWN' {
+  const sa = Array.from(new Set((a.saltNames || []).map((s) => s.toLowerCase())));
+  const sb = Array.from(new Set((b.saltNames || []).map((s) => s.toLowerCase())));
+
   // 1. Check explicit brand names FIRST (with strict pharma suffix check: Zerodol-MR === Zerodol-MR, Zerodol-MR !== Zerodol-SP)
   if (a.brandName && b.brandName) {
     const ba = a.brandName.toLowerCase().trim();
@@ -856,18 +887,28 @@ export function isSameMedicine(
     if (sufA && sufB && sufA !== sufB && baseSim >= 0.72) {
       return 'DIFFERENT'; // Same base brand but different variant suffix (e.g. -MR vs -SP)
     }
-    if (baseSim >= 0.82 && (!sufA || !sufB || sufA === sufB)) {
+    if (baseSim >= 0.82 && sufA && sufB && sufA === sufB) {
       return 'SAME';
+    }
+    // If one suffix is missing (e.g. glare dropped -H), verify canonical salts don't contradict before returning SAME!
+    if (baseSim >= 0.82 && (!sufA || !sufB)) {
+      if (sa.length > 0 && sb.length > 0) {
+        const inter = sa.filter((x) => sb.includes(x)).length;
+        if (inter === 0) return 'DIFFERENT';
+        const uni = new Set([...sa, ...sb]).size;
+        if (inter / uni < 0.8 && sa.length >= 2 && sb.length >= 2) return 'DIFFERENT';
+        if (inter / uni >= 0.8) return 'SAME';
+      } else {
+        return 'SAME';
+      }
     }
   }
 
   // 2. Compare canonical active salts (handles different angles or torn brand half)
-  const sa = Array.from(new Set((a.saltNames || []).map((s) => s.toLowerCase())));
-  const sb = Array.from(new Set((b.saltNames || []).map((s) => s.toLowerCase())));
   if (sa.length && sb.length) {
     const intersection = sa.filter((x) => sb.includes(x)).length;
     const union = new Set([...sa, ...sb]).size;
-    if (intersection / union >= 0.8) return 'SAME';
+    if (intersection / union >= 0.8 && sa.length === sb.length) return 'SAME';
     // If one side read 1 salt of a 2-salt combo (e.g. thumb covered Aceclofenac, read Tizanidine)
     // and brand didn't contradict, return UNKNOWN so token overlap can confirm instead of false-alarming!
     if (intersection >= 1 && (sa.length === 1 || sb.length === 1)) {

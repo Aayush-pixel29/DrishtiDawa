@@ -1,9 +1,13 @@
 import type { PrescriptionItem } from '../data/prescriptions';
 
-/** Parses labels like "2:00 PM", "9 AM", "9:30 pm", or 24h "14:30". Returns 24h hour/minute or null. */
+/** Parses labels like "2:00 PM", "9 AM", "2:00 p.m.", "9:00 AM daily", or 24h "14:30". Returns 24h hour/minute or null. */
 export function parseClockTime(label: string): { hour: number; minute: number } | null {
-  const s = (label || '').trim();
-  const m12 = s.match(/^(\d{1,2})(?::(\d{2}))?\s*(AM|PM)$/i);
+  const s = (label || '')
+    .trim()
+    .replace(/\b(a\.m\.|p\.m\.)/gi, (m) => (m[0].toLowerCase() === 'a' ? 'AM' : 'PM'))
+    .replace(/\b(daily|every\s*day|before\s+lunch|after\s+lunch|after\s+dinner|before\s+dinner|after\s+breakfast)\b/gi, '')
+    .trim();
+  const m12 = s.match(/(\d{1,2})(?::(\d{2}))?\s*(AM|PM)\b/i);
   if (m12) {
     const h12 = parseInt(m12[1], 10);
     const minute = m12[2] ? parseInt(m12[2], 10) : 0;
@@ -12,7 +16,7 @@ export function parseClockTime(label: string): { hour: number; minute: number } 
     if (m12[3].toUpperCase() === 'PM') hour += 12;
     return { hour, minute };
   }
-  const m24 = s.match(/^(\d{1,2}):(\d{2})$/);
+  const m24 = s.match(/\b(\d{1,2}):(\d{2})\b/);
   if (m24) {
     const hour = parseInt(m24[1], 10);
     const minute = parseInt(m24[2], 10);
@@ -38,6 +42,26 @@ const SNOOZE_STORAGE_KEY = 'drishti_scheduler_snooze_v2';
 
 export const localDayKey = (d: Date) => `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
 
+/**
+ * Automatically resets daily doses marked 'TAKEN' on a previous calendar day back to 'PENDING'
+ * so multi-day courses (3D/7D/30D) continue reminding reliably on Day 2+.
+ */
+export function resetStaleDailyDoses(
+  meds: PrescriptionItem[],
+  now: Date = new Date()
+): { meds: PrescriptionItem[]; changed: boolean } {
+  const todayKey = localDayKey(now);
+  let changed = false;
+  const next = meds.map((m) => {
+    if (m.status === 'TAKEN' && m.lastTakenDayKey && m.lastTakenDayKey !== todayKey) {
+      changed = true;
+      return { ...m, status: 'PENDING' as const };
+    }
+    return m;
+  });
+  return { meds: next, changed };
+}
+
 function loadMap(key: string): Record<string, number> {
   try {
     return JSON.parse(localStorage.getItem(key) || '{}') as Record<string, number>;
@@ -62,11 +86,19 @@ export function snoozeMedicineReminder(medId: string, minutes = 10): number {
   return until;
 }
 
+export function clearMedicineSnooze(medId: string): void {
+  const snoozes = loadMap(SNOOZE_STORAGE_KEY);
+  if (medId in snoozes) {
+    delete snoozes[medId];
+    saveMap(SNOOZE_STORAGE_KEY, snoozes);
+  }
+}
+
 /**
  * Persistent wall-clock medicine scheduler with:
  * - LocalStorage fired/escalated tracking (survives page reload & PWA cold-launch)
  * - Snooze (+10 min) support
- * - 15-minute missed-dose caregiver escalation
+ * - 15-minute missed-dose caregiver escalation (with cross-midnight support)
  * - Immediate visibilitychange + focus catch-up when phone wakes up!
  */
 export function startMedicineScheduler(o: SchedulerOptions): () => void {
@@ -78,8 +110,11 @@ export function startMedicineScheduler(o: SchedulerOptions): () => void {
     const t = now();
     const tMs = t.getTime();
     const day = localDayKey(t);
+    const yesterday = new Date(tMs - 86_400_000);
+    const yesterdayKey = localDayKey(yesterday);
     const fired = loadMap(FIRED_STORAGE_KEY);
     const snoozes = loadMap(SNOOZE_STORAGE_KEY);
+    let firedVoiceAnnouncement = false;
 
     for (const med of o.getMeds()) {
       if (med.status !== 'PENDING') continue;
@@ -90,32 +125,47 @@ export function startMedicineScheduler(o: SchedulerOptions): () => void {
         if (tMs >= snoozeUntil) {
           delete snoozes[med.id];
           saveMap(SNOOZE_STORAGE_KEY, snoozes);
-          o.onDue(med);
-          return;
+          if (!firedVoiceAnnouncement) {
+            firedVoiceAnnouncement = true;
+            o.onDue(med);
+            return;
+          }
         }
         continue; // Still snoozed
       }
 
       const clock = parseClockTime(med.scheduledTime);
       if (!clock) continue;
-      const due = new Date(t);
-      due.setHours(clock.hour, clock.minute, 0, 0);
-      const lateMs = tMs - due.getTime();
-      const dueKey = `due:${med.id}:${day}`;
-      const escKey = `esc:${med.id}:${day}`;
 
-      if (lateMs >= 0 && lateMs <= graceMs && !fired[dueKey]) {
-        fired[dueKey] = tMs;
-        saveMap(FIRED_STORAGE_KEY, fired);
-        o.onDue(med);
-        return;
+      // Evaluate today's schedule, plus yesterday's late-night schedule across midnight
+      const candidates: Array<{ due: Date; keyDay: string }> = [];
+      const dueToday = new Date(t);
+      dueToday.setHours(clock.hour, clock.minute, 0, 0);
+      candidates.push({ due: dueToday, keyDay: day });
+
+      const dueYesterday = new Date(dueToday.getTime() - 86_400_000);
+      if (tMs - dueYesterday.getTime() <= graceMs + escalateMs) {
+        candidates.push({ due: dueYesterday, keyDay: yesterdayKey });
       }
 
-      if (lateMs >= escalateMs && lateMs <= graceMs + escalateMs && !fired[escKey] && o.onMissedEscalation) {
-        fired[escKey] = tMs;
-        saveMap(FIRED_STORAGE_KEY, fired);
-        o.onMissedEscalation(med);
-        return;
+      for (const { due, keyDay } of candidates) {
+        const lateMs = tMs - due.getTime();
+        const dueKey = `due:${med.id}:${keyDay}`;
+        const escKey = `esc:${med.id}:${keyDay}`;
+
+        if (!firedVoiceAnnouncement && lateMs >= 0 && lateMs <= graceMs && !fired[dueKey]) {
+          fired[dueKey] = tMs;
+          saveMap(FIRED_STORAGE_KEY, fired);
+          firedVoiceAnnouncement = true;
+          o.onDue(med);
+          return;
+        }
+
+        if (lateMs >= escalateMs && lateMs <= graceMs + escalateMs && !fired[escKey] && o.onMissedEscalation) {
+          fired[escKey] = tMs;
+          saveMap(FIRED_STORAGE_KEY, fired);
+          o.onMissedEscalation(med);
+        }
       }
     }
   };

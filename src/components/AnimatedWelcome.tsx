@@ -13,13 +13,14 @@ interface AnimatedWelcomeProps {
   onLoadSession: (session: StoredCareSession) => void;
   onDeleteSession: (sessionId: string) => void;
   onTestVisionFirst?: () => void;
+  onTrySampleDemo?: () => void;
 }
 
 /**
  * Clean, plain, well-arranged starting screen:
- *  1. Clear header & simple 3-step summary (Eyes + Ears + Voice).
- *  2. Direct "Test Camera Strip Scanner First" button (test vision immediately without 3 setup questions!).
- *  3. "Start Voice Setup" button (full guided caregiver & patient setup).
+ *  1. Clear header & simple 3-step summary (Eyes + Ears + Nurse).
+ *  2. Direct "Test Camera Strip Scanner" & 1-tap "Try Sample Strip Demo (No Pill Needed)" buttons.
+ *  3. "Start Voice-Guided Family Setup" button.
  *  4. Saved Care Database list (if any setups exist).
  */
 export const AnimatedWelcome: React.FC<AnimatedWelcomeProps> = ({
@@ -33,6 +34,7 @@ export const AnimatedWelcome: React.FC<AnimatedWelcomeProps> = ({
   onLoadSession,
   onDeleteSession,
   onTestVisionFirst,
+  onTrySampleDemo,
 }) => {
   return (
     <div className="flex-1 flex flex-col justify-between py-2 gap-4">
@@ -48,32 +50,32 @@ export const AnimatedWelcome: React.FC<AnimatedWelcomeProps> = ({
         </h2>
 
         <p className="text-xs text-slate-300 leading-relaxed">
-          Hold any medicine strip upright or sideways—our camera reads the small print (`0° + 90° + 270°`) while listening to your voice in Hindi, English, or Marathi.
+          Hold any medicine strip upright, sideways, or upside down—our camera reads small print (360°) while listening to your voice in Hindi, English, or Marathi.
         </p>
 
         {/* Clean 3-Step Visual Arrangement */}
         <div className="grid grid-cols-3 gap-2 pt-1 text-[11px]">
           <div className="bg-slate-900 border border-slate-800 rounded-2xl p-2.5 space-y-1">
             <Camera className="w-4 h-4 text-emerald-400" />
-            <div className="font-black text-white">1. Eyes</div>
-            <div className="text-[10px] text-slate-400 leading-tight">
-              Reads vertical & tiny strip print
+            <div className="font-black text-white">Eyes</div>
+            <div className="text-[11px] text-slate-300 leading-tight">
+              Reads rotated &amp; tiny strip print
             </div>
           </div>
 
           <div className="bg-slate-900 border border-slate-800 rounded-2xl p-2.5 space-y-1">
             <Mic className="w-4 h-4 text-amber-400" />
-            <div className="font-black text-white">2. Ears</div>
-            <div className="text-[10px] text-slate-400 leading-tight">
-              Listens patiently as you speak
+            <div className="font-black text-white">Ears</div>
+            <div className="text-[11px] text-slate-300 leading-tight">
+              Listens patiently in 3 languages
             </div>
           </div>
 
           <div className="bg-slate-900 border border-slate-800 rounded-2xl p-2.5 space-y-1">
             <Volume2 className="w-4 h-4 text-sky-400" />
-            <div className="font-black text-white">3. Nurse</div>
-            <div className="text-[10px] text-slate-400 leading-tight">
-              Verifies pill & alerts family
+            <div className="font-black text-white">Nurse</div>
+            <div className="text-[11px] text-slate-300 leading-tight">
+              Verifies pill &amp; alerts family
             </div>
           </div>
         </div>
@@ -90,9 +92,24 @@ export const AnimatedWelcome: React.FC<AnimatedWelcomeProps> = ({
           >
             <span className="flex items-center gap-2.5">
               <Camera className="w-5 h-5 stroke-[2.5]" />
-              <span>1. Test Camera Strip Scanner First</span>
+              <span>Test Camera Strip Scanner</span>
             </span>
             <span className="text-xs font-extrabold opacity-80">Scan Live →</span>
+          </button>
+        )}
+
+        {/* Option A2: Instant Zero-Strip Sample Demo for Phone Reviewers */}
+        {onTrySampleDemo && (
+          <button
+            type="button"
+            onClick={onTrySampleDemo}
+            className="w-full py-3 px-4 rounded-2xl bg-sky-400/15 hover:bg-sky-400/25 border border-sky-400/40 text-sky-200 font-black text-xs flex items-center justify-between transition-all"
+          >
+            <span className="flex items-center gap-2">
+              <Sparkles className="w-4 h-4 text-sky-300 shrink-0" />
+              <span>Try Instant Sample Strip Demo (No Pill Needed)</span>
+            </span>
+            <span className="text-[11px] font-extrabold text-sky-300 shrink-0">30s Demo →</span>
           </button>
         )}
 
@@ -104,7 +121,7 @@ export const AnimatedWelcome: React.FC<AnimatedWelcomeProps> = ({
         >
           <span className="flex items-center gap-2.5">
             <Mic className="w-5 h-5 stroke-[2.5]" />
-            <span>2. Start Voice-Guided Family Setup</span>
+            <span>Start Voice-Guided Family Setup</span>
           </span>
           <span className="text-xs font-extrabold opacity-80">Speak →</span>
         </button>
@@ -136,26 +153,27 @@ export const AnimatedWelcome: React.FC<AnimatedWelcomeProps> = ({
           {savedSessions.map((sess) => (
             <div
               key={sess.id}
-              className="flex items-center justify-between gap-2 py-1.5 border-t border-slate-800/80 text-xs"
+              className="flex items-center justify-between gap-2 py-1 border-t border-slate-800/80 text-xs"
             >
               <button
                 type="button"
                 onClick={() => onLoadSession(sess)}
-                className="flex-1 text-left truncate hover:text-amber-300 font-bold text-white flex items-center gap-1.5"
+                className="flex-1 min-w-0 text-left truncate hover:text-amber-300 font-bold text-white flex items-center gap-1.5 py-1.5"
               >
                 <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
                 <span className="truncate">
                   {sess.profile.patientRelation} ({sess.profile.patientCondition || 'General Care'}) •{' '}
                   {sess.prescriptions.length} pill{sess.prescriptions.length === 1 ? '' : 's'}
+                  {sess.profile.caregiverName ? ` • ${sess.profile.caregiverName}` : ''}
                 </span>
               </button>
               <button
                 type="button"
                 onClick={() => onDeleteSession(sess.id)}
-                className="p-1 text-slate-400 hover:text-red-300"
+                className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl text-slate-400 hover:text-red-300 hover:bg-slate-900 shrink-0"
                 title="Delete saved setup"
               >
-                <Trash2 className="w-3.5 h-3.5" />
+                <Trash2 className="w-4 h-4" />
               </button>
             </div>
           ))}
